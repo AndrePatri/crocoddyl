@@ -824,7 +824,7 @@ void SolverFDDPTpl<Scalar>::multiShootForwardPass(const Scalar steplength) {
                               xs_try_[t + 1]);
   }
 #ifdef CROCODDYL_WITH_MULTITHREADING
-#pragma omp parallel for num_threads(problem_->get_nthreads())
+#pragma omp parallel for num_threads(problem_->get_nthreads()) schedule(dynamic, 1)
 #endif
   for (std::size_t t = 0; t < T; ++t) {
     const std::shared_ptr<ActionModelAbstract>& m = models[t];
@@ -876,7 +876,7 @@ void SolverFDDPTpl<Scalar>::hybridShootForwardPass(const Scalar steplength) {
   }
   // Perform the feasibility-driven nonlinear rollout for each shooting node
 #ifdef CROCODDYL_WITH_MULTITHREADING
-#pragma omp parallel for num_threads(problem_->get_nthreads())
+#pragma omp parallel for num_threads(problem_->get_nthreads()) schedule(dynamic, 1)
 #endif
   for (std::size_t i = 1; i < Ts_.size(); ++i) {
     for (std::size_t t = Ts_[i - 1]; t < Ts_[i]; ++t) {

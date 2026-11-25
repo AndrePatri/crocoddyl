@@ -301,7 +301,7 @@ Scalar ShootingProblemTpl<Scalar>::calc(const std::vector<VectorXs>& xs,
   START_PROFILER("ShootingProblem::calc");
 
 #ifdef CROCODDYL_WITH_MULTITHREADING
-#pragma omp parallel for num_threads(this->nthreads_)
+#pragma omp parallel for num_threads(this->nthreads_) schedule(dynamic, 1)
 #endif
   for (std::size_t i = 0; i < T_; ++i) {
     running_models_[i]->calc(running_datas_[i], xs[i], us[i]);
@@ -336,7 +336,7 @@ Scalar ShootingProblemTpl<Scalar>::calcDiff(const std::vector<VectorXs>& xs,
   START_PROFILER("ShootingProblem::calcDiff");
 
 #ifdef CROCODDYL_WITH_MULTITHREADING
-#pragma omp parallel for num_threads(this->nthreads_)
+#pragma omp parallel for num_threads(this->nthreads_) schedule(dynamic, 1)
 #endif
   for (std::size_t i = 0; i < T_; ++i) {
     running_models_[i]->calcDiff(running_datas_[i], xs[i], us[i]);
