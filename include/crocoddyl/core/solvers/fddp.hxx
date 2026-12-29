@@ -7,14 +7,9 @@
 // All rights reserved.
 ///////////////////////////////////////////////////////////////////////////////
 
-namespace crocoddyl {
+#include <exception>
 
-template <typename Scalar>
-SolverFDDPTpl<Scalar>::SolverFDDPTpl(std::shared_ptr<ShootingProblem> problem,
-                                     const DynamicsSolverType dyn_solver,
-                                     const EqualitySolverType term_solver)
-    : SolverFDDPTpl(std::static_pointer_cast<ProblemAbstract>(problem),
-                    dyn_solver, term_solver, AStateNone) {}
+namespace crocoddyl {
 
 template <typename Scalar>
 SolverFDDPTpl<Scalar>::SolverFDDPTpl(std::shared_ptr<ProblemAbstract> problem,
@@ -70,9 +65,9 @@ void SolverFDDPTpl<Scalar>::computeDirection(const bool recalc) {
   // Update the search direction associated with the batch's internal
   // constraints
   backwardPass();
-  // Parameter backward pass (only when problem has phases)
+  // Propagate parameter derivatives within each phase.
   if (n_phases_ > 0) {
-    parametrizedBackwardPass();
+    phaseBackwardPass();
     // Multi-phase needs dxs at phase boundaries before paramsPass
     if (n_phases_ > 1) {
       linearRollout();
@@ -397,6 +392,7 @@ void SolverFDDPTpl<Scalar>::resizeTerminalData() {
       Vpc_phase_[i].conservativeResize(ps_[i].size(), nh_T);
       dPc_[i].conservativeResize(ps_[i].size(), nh_T);
       Kpc_[i].conservativeResize(ps_[i].size(), nh_T);
+      rhs_y_[i].resize(ps_[i].size(), std::max<std::size_t>({1, ndx, nh_T}));
     }
   }
   dHc_.conservativeResize(nh_T, nh_T);
@@ -823,10 +819,7 @@ void SolverFDDPTpl<Scalar>::multiShootForwardPass(const Scalar steplength) {
     m->get_state()->integrate(xs_[t + 1], steplength * dxs_[t + 1],
                               xs_try_[t + 1]);
   }
-#ifdef CROCODDYL_WITH_MULTITHREADING
-#pragma omp parallel for num_threads(problem_->get_nthreads()) schedule(dynamic, 1)
-#endif
-  for (std::size_t t = 0; t < T; ++t) {
+  parallelFor(0, T, problem_->get_nthreads(), [&](const std::size_t t) {
     const std::shared_ptr<ActionModelAbstract>& m = models[t];
     const std::shared_ptr<ActionDataAbstract>& d = datas[t];
     if (m->get_nu() != 0) {
@@ -834,7 +827,7 @@ void SolverFDDPTpl<Scalar>::multiShootForwardPass(const Scalar steplength) {
     }
     m->calc(d, xs_try_[t], us_try_[t]);
     m->get_state()->diff(xs_try_[t + 1], d->xnext, fs_try_[t + 1]);
-  }
+  });
   cost_try_ = Scalar(0.);
   for (std::size_t t = 0; t < T; ++t) {
     const std::shared_ptr<ActionDataAbstract>& d = datas[t];
@@ -875,10 +868,8 @@ void SolverFDDPTpl<Scalar>::hybridShootForwardPass(const Scalar steplength) {
     m->get_state()->integrate(xs_[Ti], steplength * dxs_[Ti], xs_try_[Ti]);
   }
   // Perform the feasibility-driven nonlinear rollout for each shooting node
-#ifdef CROCODDYL_WITH_MULTITHREADING
-#pragma omp parallel for num_threads(problem_->get_nthreads()) schedule(dynamic, 1)
-#endif
-  for (std::size_t i = 1; i < Ts_.size(); ++i) {
+  const std::size_t nthreads = problem_->get_nthreads();
+  parallelFor(1, Ts_.size(), nthreads, [&](const std::size_t i) {
     for (std::size_t t = Ts_[i - 1]; t < Ts_[i]; ++t) {
       const std::shared_ptr<ActionModelAbstract>& m = models[t];
       const std::shared_ptr<ActionDataAbstract>& d = datas[t];
@@ -893,7 +884,7 @@ void SolverFDDPTpl<Scalar>::hybridShootForwardPass(const Scalar steplength) {
         m->get_state()->integrate(d->xnext, -fs_try_[t + 1], xs_try_[t + 1]);
       }
     }
-  }
+  });
   cost_try_ = Scalar(0.);
   for (std::size_t i = 1; i < Ts_.size(); ++i) {
     for (std::size_t t = Ts_[i - 1]; t < Ts_[i]; ++t) {
@@ -1057,17 +1048,14 @@ SolverFDDPTpl<NewScalar> SolverFDDPTpl<Scalar>::cast() const {
         "Invalid operation: parameterized problems cannot be cast by "
         "SolverFDDP.");
   }
-  ReturnType ret(
-      std::static_pointer_cast<ProblemAbstractTpl<NewScalar>>(
-          std::make_shared<ProblemType>(sp->template cast<NewScalar>())),
-      dyn_solver_, term_solver_, astate_solver_);
+  ReturnType ret(std::make_shared<ProblemType>(sp->template cast<NewScalar>()),
+                 dyn_solver_, term_solver_, astate_solver_);
   if (dyn_solver_ == HybridShoot && Ts_.size() > 1) {
     ret.set_dynamics_solver(dyn_solver_, Ts_[1] - Ts_[0]);
   }
   // Setting the abstract parameters
   ret.setCallbacks(vector_cast<NewScalar>(callbacks_));
   ret.set_th_acceptstep(scalar_cast<NewScalar>(th_acceptstep_));
-  ret.set_th_gaptol(scalar_cast<NewScalar>(th_gaptol_));
   ret.set_feasnorm(feasnorm_);
   ret.set_th_stop(
       std::sqrt(std::numeric_limits<NewScalar>::epsilon()) < NewScalar(th_stop_)
@@ -1284,23 +1272,22 @@ void SolverFDDPTpl<Scalar>::allocateData() {
     Kpc_.resize(n_phases_);
     // LuNull/QrNull data
     Vpp_rank_.resize(n_phases_);
-    YZp_.resize(n_phases_);
+    Vpp_lu_.resize(n_phases_);
+    Vpp_qr_.resize(n_phases_);
+    Yp_.resize(n_phases_);
     Vpy_.resize(n_phases_);
     Vyy_.resize(n_phases_);
-    Vy_.resize(n_phases_);
-    Vxy_.resize(n_phases_);
-    Vyy_llt_.resize(n_phases_);
-    kp_y_.resize(n_phases_);
-    Kp_y_.resize(n_phases_);
-    Vpp_svd_.resize(n_phases_);
-    FxTVxx_param_ = MatrixXs::Zero(ndx, ndx);
-    FpTVxx_param_ = MatrixXs::Zero(max_np, ndx);
-    FuTVxx_param_ = MatrixXs::Zero(max_nu, ndx);
-    Vpp_sym_ = MatrixXs::Zero(max_np, max_np);
-    Vp_next_ = VectorXs::Zero(max_np);
-    Vpp_next_ = MatrixXs::Zero(max_np, max_np);
-    Vpx_next_ = MatrixXs::Zero(max_np, ndx);
-    Vpx_f_next_ = VectorXs::Zero(max_np);
+    rhs_y_.resize(n_phases_);
+    std::size_t workers = 1;
+#ifdef CROCODDYL_WITH_MULTITHREADING
+    workers = std::max(workers, std::min(n_phases_, problem_->get_nthreads()));
+#endif
+    phase_backward_workspaces_.clear();
+    phase_backward_workspaces_.reserve(workers);
+    for (std::size_t worker = 0; worker < workers; ++worker) {
+      phase_backward_workspaces_.emplace_back(ndx, max_nu, max_np);
+    }
+    phase_backward_worker_.assign(T, 0);
     Vpc_next_ = MatrixXs::Zero(max_np, nh_T);
     qp_c_.resize(n_phases_);
     qp_x0_.resize(n_phases_);
@@ -1329,16 +1316,12 @@ void SolverFDDPTpl<Scalar>::allocateData() {
       dPc_[i] = MatrixXs::Zero(np, nh_T);
       Kpc_[i] = MatrixXs::Zero(np, nh_T);
       Vpp_rank_[i] = np;
-      YZp_[i] = MatrixXs::Zero(np, np);
+      Vpp_lu_[i] = Eigen::FullPivLU<MatrixXs>(np, np);
+      Vpp_qr_[i] = Eigen::ColPivHouseholderQR<MatrixXs>(np, np);
+      Yp_[i] = MatrixXs::Zero(np, np);
       Vpy_[i] = MatrixXs::Zero(np, np);
       Vyy_[i] = MatrixXs::Zero(np, np);
-      Vy_[i] = VectorXs::Zero(np);
-      Vxy_[i] = MatrixXs::Zero(ndx, np);
-      Vyy_llt_[i] = Eigen::LLT<MatrixXs>(np);
-      kp_y_[i] = VectorXs::Zero(np);
-      Kp_y_[i] = MatrixXs::Zero(np, ndx);
-      Vpp_svd_[i] = Eigen::JacobiSVD<MatrixXs>(
-          np, np, Eigen::ComputeFullU | Eigen::ComputeFullV);
+      rhs_y_[i] = MatrixXs::Zero(np, std::max<std::size_t>({1, ndx, nh_T}));
       qp_c_[i] = VectorXs::Zero(np);
       const std::shared_ptr<ConstraintModelManager>& constraints =
           params_models[i]->get_constraints();
@@ -1735,10 +1718,12 @@ bool SolverFDDPTpl<Scalar>::solve(const std::vector<VectorXs>& init_xs,
                                maxiter, is_feasible, reg_init);
 }
 
-// Parametrized backward pass
+// Phase backward pass
 
 template <typename Scalar>
-void SolverFDDPTpl<Scalar>::parametrizedBackwardPass() {
+void SolverFDDPTpl<Scalar>::phaseBackwardPass() {
+  if (n_phases_ == 0) return;
+  START_PROFILER("SolverFDDP::phaseBackwardPass");
   const std::shared_ptr<ActionDataAbstract>& d_T = problem_->get_terminalData();
   const std::size_t terminal_np = d_T->Lp.size();
   Vp_.back() = d_T->Lp;
@@ -1751,41 +1736,81 @@ void SolverFDDPTpl<Scalar>::parametrizedBackwardPass() {
   }
   Vpx_f_.back().noalias() = Vpx_.back() * fs_.back();
 
+#ifdef CROCODDYL_WITH_MULTITHREADING
+  const std::size_t workers = std::min(n_phases_, problem_->get_nthreads());
+  if (workers > 1) {
+    if (workers > phase_backward_workspaces_.size()) {
+      // The thread count can change after the solver was constructed.
+      phase_backward_workspaces_.reserve(workers);
+      phase_backward_workspaces_.resize(workers,
+                                        phase_backward_workspaces_.front());
+    }
+    std::exception_ptr failure;
+    std::size_t failed_phase = 0;
+#pragma omp parallel for num_threads(workers)
+    for (std::size_t i = 0; i < n_phases_; ++i) {
+      const std::size_t phase = n_phases_ - 1 - i;
+      try {
+        backwardPassPhase(phase,
+                          static_cast<std::size_t>(omp_get_thread_num()));
+      } catch (...) {
+#pragma omp critical(crocoddylPhaseBackwardError)
+        {
+          // Keep the error the reverse serial traversal would encounter first.
+          if (!failure || phase > failed_phase) {
+            failure = std::current_exception();
+            failed_phase = phase;
+          }
+        }
+      }
+    }
+    STOP_PROFILER("SolverFDDP::phaseBackwardPass");
+    if (failure) std::rethrow_exception(failure);
+    return;
+  }
+#endif
+  for (std::size_t phase = n_phases_; phase-- > 0;) {
+    backwardPassPhase(phase, 0);
+  }
+  STOP_PROFILER("SolverFDDP::phaseBackwardPass");
+}
+
+template <typename Scalar>
+void SolverFDDPTpl<Scalar>::backwardPassPhase(const std::size_t phase,
+                                              const std::size_t worker) {
   const std::vector<std::shared_ptr<ActionModelAbstract>>& models =
       problem_->get_runningModels();
   const std::vector<std::shared_ptr<ActionDataAbstract>>& datas =
       problem_->get_runningDatas();
-  const std::vector<std::size_t>& phase_starts = problem_->get_phase_idxs();
-  const std::vector<std::size_t>& phase_ends = problem_->get_phase_edxs();
-
-  for (std::size_t phase = n_phases_; phase-- > 0;) {
-    const std::size_t np = models[phase_starts[phase]]->get_np();
-    Vp_next_.setZero();
-    Vpp_next_.setZero();
-    Vpx_next_.setZero();
-    Vpx_f_next_.setZero();
-    if (phase + 1 == n_phases_) {
-      Vp_next_.head(np) = Vp_.back();
-      Vpp_next_.topLeftCorner(np, np) = Vpp_.back();
-      Vpx_next_.topRows(np) = Vpx_.back();
-      Vpx_f_next_.head(np) = Vpx_f_.back();
-    }
-    for (std::size_t t = phase_ends[phase]; t-- > phase_starts[phase];) {
-      const std::shared_ptr<ActionModelAbstract>& model = models[t];
-      parametrizedActionValueFunction(t, model, datas[t]);
-      parametrizedPolicy(t);
-      parametrizedValueFunction(t, model);
-      Vp_next_.head(np) = Vp_[t];
-      Vpp_next_.topLeftCorner(np, np) = Vpp_[t];
-      Vpx_next_.topRows(np) = Vpx_[t];
-      Vpx_f_next_.head(np) = Vpx_f_[t];
-    }
-    const std::size_t start = phase_starts[phase];
-    Vp_phase_[phase] = Vp_[start];
-    Vpp_phase_[phase] = Vpp_[start];
-    Vpx_phase_[phase] = Vpx_[start];
-    Vpx_f_phase_[phase] = Vpx_f_[start];
+  const std::size_t start = problem_->get_phase_idxs()[phase];
+  const std::size_t end = problem_->get_phase_edxs()[phase];
+  const std::size_t np = models[start]->get_np();
+  PhaseBackwardWorkspace& workspace = phase_backward_workspaces_[worker];
+  workspace.Vp_next.setZero();
+  workspace.Vpp_next.setZero();
+  workspace.Vpx_next.setZero();
+  workspace.Vpx_f_next.setZero();
+  if (phase + 1 == n_phases_) {
+    workspace.Vp_next.head(np) = Vp_.back();
+    workspace.Vpp_next.topLeftCorner(np, np) = Vpp_.back();
+    workspace.Vpx_next.topRows(np) = Vpx_.back();
+    workspace.Vpx_f_next.head(np) = Vpx_f_.back();
   }
+  for (std::size_t t = end; t-- > start;) {
+    phase_backward_worker_[t] = worker;
+    const std::shared_ptr<ActionModelAbstract>& model = models[t];
+    parametrizedActionValueFunction(t, model, datas[t]);
+    parametrizedPolicy(t);
+    parametrizedValueFunction(t, model);
+    workspace.Vp_next.head(np) = Vp_[t];
+    workspace.Vpp_next.topLeftCorner(np, np) = Vpp_[t];
+    workspace.Vpx_next.topRows(np) = Vpx_[t];
+    workspace.Vpx_f_next.head(np) = Vpx_f_[t];
+  }
+  Vp_phase_[phase] = Vp_[start];
+  Vpp_phase_[phase] = Vpp_[start];
+  Vpx_phase_[phase] = Vpx_[start];
+  Vpx_f_phase_[phase] = Vpx_f_[start];
 }
 
 // Parametrized action-value function
@@ -1797,35 +1822,34 @@ void SolverFDDPTpl<Scalar>::parametrizedActionValueFunction(
   const std::size_t nu = model->get_nu();
   const std::size_t np = model->get_np();
 
+  PhaseBackwardWorkspace& workspace = getPhaseBackwardWorkspace(t);
+
   // Vx_{t+1} + Vxx_{t+1} * f_{t+1}
   VectorXs& Vx_p = Vx_[t + 1];
   MatrixXs& Vxx_p = Vxx_[t + 1];
-
   Vx_p += Vxx_f_[t + 1];  // temporarily add gap term
 
-  FxTVxx_param_.noalias() = data->Fx.transpose() * Vxx_p;
-  FpTVxx_param_.topRows(np).noalias() = data->Fp.transpose() * Vxx_p;
+  workspace.FxTVxx.noalias() = data->Fx.transpose() * Vxx_p;
+  workspace.FpTVxx.topRows(np).noalias() = data->Fp.transpose() * Vxx_p;
 
-  Qp_[t].noalias() = data->Lp + Vp_next_.head(np) + Vpx_f_next_.head(np) +
+  Qp_[t].noalias() = data->Lp + workspace.Vp_next.head(np) +
+                     workspace.Vpx_f_next.head(np) +
                      data->Fp.transpose() * Vx_p;
 
-  Qpx_[t].noalias() = data->Lpx + Vpx_next_.topRows(np) * data->Fx;
-  Qpx_[t].noalias() += data->Fp.transpose() * FxTVxx_param_.transpose();
-
-  Qpp_[t].noalias() = data->Lpp + Vpp_next_.topLeftCorner(np, np);
-  Qpp_[t].noalias() +=
-      Scalar(2.) * data->Fp.transpose() * Vpx_next_.topRows(np).transpose();
-  Qpp_[t].noalias() += FpTVxx_param_.topRows(np) * data->Fp;
-
+  Qpx_[t].noalias() = data->Lpx + workspace.Vpx_next.topRows(np) * data->Fx;
+  Qpx_[t].noalias() += data->Fp.transpose() * workspace.FxTVxx.transpose();
+  Qpp_[t].noalias() = data->Lpp + workspace.Vpp_next.topLeftCorner(np, np);
+  Qpp_[t].noalias() += Scalar(2.) * data->Fp.transpose() *
+                       workspace.Vpx_next.topRows(np).transpose();
+  Qpp_[t].noalias() += workspace.FpTVxx.topRows(np) * data->Fp;
   if (nu != 0) {
-    FuTVxx_param_.topRows(static_cast<Eigen::Index>(nu)).noalias() =
+    workspace.FuTVxx.topRows(static_cast<Eigen::Index>(nu)).noalias() =
         data->Fu.transpose() * Vxx_p;
-    Qpu_[t].noalias() = data->Lpu + Vpx_next_.topRows(np) * data->Fu;
+    Qpu_[t].noalias() = data->Lpu + workspace.Vpx_next.topRows(np) * data->Fu;
     Qpu_[t].noalias() +=
         data->Fp.transpose() *
-        FuTVxx_param_.topRows(static_cast<Eigen::Index>(nu)).transpose();
+        workspace.FuTVxx.topRows(static_cast<Eigen::Index>(nu)).transpose();
   }
-
   // Restore
   Vx_p -= Vxx_f_[t + 1];
 }
@@ -1857,13 +1881,84 @@ void SolverFDDPTpl<Scalar>::parametrizedValueFunction(
     Vpx_[t].noalias() -= Qpu_[t] * K_[t];
   }
   const std::size_t np = model->get_np();
-  Vpp_sym_.topLeftCorner(np, np).noalias() =
+  PhaseBackwardWorkspace& workspace = getPhaseBackwardWorkspace(t);
+  workspace.Vpp_sym.topLeftCorner(np, np).noalias() =
       Scalar(0.5) * (Vpp_[t] + Vpp_[t].transpose());
-  Vpp_[t] = Vpp_sym_.topLeftCorner(np, np);
+  Vpp_[t] = workspace.Vpp_sym.topLeftCorner(np, np);
   Vpx_f_[t].noalias() = Vpx_[t] * fs_[t];
 }
 
 // Parameter solve pass
+
+template <typename Scalar>
+void SolverFDDPTpl<Scalar>::factorNullParameterHessian(const std::size_t i) {
+  const MatrixXs& Vpp = Vpp_phase_[i];
+  const Eigen::Index np = Vpp.rows();
+  Eigen::Index& rank = Vpp_rank_[i];
+  if (astate_solver_ == AStateLuNull) {
+    auto& lu = Vpp_lu_[i];
+    lu.compute(Vpp);
+    rank = lu.rank();
+    if (rank > 0 && rank < np) {
+      // PAQ = LU. The retained columns of P^{-1} L span the range of A.
+      auto column = Vpy_[i].col(0);
+      const auto pivots = lu.matrixLU().diagonal().cwiseAbs();
+      const auto threshold = lu.threshold() * lu.maxPivot();
+      Eigen::Index basis_col = 0;
+      for (Eigen::Index pivot = 0; pivot < lu.nonzeroPivots(); ++pivot) {
+        if (pivots[pivot] <= threshold) continue;
+        const Eigen::Index tail = np - pivot - 1;
+        column.head(pivot).setZero();
+        column[pivot] = Scalar(1.);
+        column.tail(tail) = lu.matrixLU().col(pivot).tail(tail);
+        Yp_[i].col(basis_col++) = lu.permutationP().inverse() * column;
+      }
+    }
+  } else {
+    auto& qr = Vpp_qr_[i];
+    qr.compute(Vpp);
+    rank = qr.rank();
+    if (rank > 0 && rank < np) {
+      auto Y = Yp_[i].leftCols(rank);
+      auto work = Vpy_[i].col(0).head(rank);
+      Y.setIdentity();
+      qr.householderQ().setLength(rank).applyThisOnTheLeft(Y, work);
+    }
+  }
+  if (rank == 0) return;
+  if (rank == np) {
+    Vpp_llt_[i].compute(Vpp);
+  } else {
+    const auto Y = Yp_[i].leftCols(rank);
+    auto Vpy = Vpy_[i].leftCols(rank);
+    Vpy.noalias() = Vpp * Y;
+    // Pad the reduced system so changes in rank can reuse the factor storage.
+    Vyy_[i].setIdentity();
+    Vyy_[i].topLeftCorner(rank, rank).noalias() = Y.transpose() * Vpy;
+    Vpp_llt_[i].compute(Vyy_[i]);
+  }
+  if (Vpp_llt_[i].info() != Eigen::Success) {
+    throw_pretty("parameter backward error: Vpp_phase is not PD on its range");
+  }
+}
+
+template <typename Scalar>
+void SolverFDDPTpl<Scalar>::solveParameterSystem(const std::size_t i,
+                                                 Eigen::Ref<MatrixXs> rhs) {
+  const Eigen::Index rank = Vpp_rank_[i];
+  if (rank == 0) {
+    rhs.setZero();
+  } else if (rank == rhs.rows()) {
+    Vpp_llt_[i].solveInPlace(rhs);
+  } else {
+    const auto Y = Yp_[i].leftCols(rank);
+    auto projected = rhs_y_[i].leftCols(rhs.cols());
+    projected.topRows(rank).noalias() = Y.transpose() * rhs;
+    projected.bottomRows(rhs.rows() - rank).setZero();
+    Vpp_llt_[i].solveInPlace(projected);
+    rhs.noalias() = Y * projected.topRows(rank);
+  }
+}
 
 template <typename Scalar>
 void SolverFDDPTpl<Scalar>::paramsPass() {
@@ -1878,6 +1973,7 @@ void SolverFDDPTpl<Scalar>::paramsPass() {
         if (ps_[i].size() == 0) {
           continue;
         }
+        Vpp_rank_[i] = ps_[i].size();
         Vpp_llt_[i].compute(Vpp_phase_[i]);
         if (Vpp_llt_[i].info() != Eigen::Success) {
           throw_pretty("parameter backward error: Vpp_phase is not PD");
@@ -1892,72 +1988,14 @@ void SolverFDDPTpl<Scalar>::paramsPass() {
     case AStateLuNull:
     case AStateQrNull: {
       for (std::size_t i = 0; i < n_phases_; ++i) {
-        const std::size_t np = static_cast<std::size_t>(ps_[i].size());
-        if (np == 0) {
+        if (ps_[i].size() == 0) {
           continue;
         }
-        Eigen::JacobiSVD<MatrixXs>& svd = Vpp_svd_[i];
-        svd.compute(Vpp_phase_[i], Eigen::ComputeFullU | Eigen::ComputeFullV);
-        const Eigen::Index sv_count = svd.singularValues().size();
-        const typename Eigen::NumTraits<Scalar>::Real tol =
-            static_cast<typename Eigen::NumTraits<Scalar>::Real>(
-                std::max(Vpp_phase_[i].rows(), Vpp_phase_[i].cols())) *
-            Eigen::NumTraits<Scalar>::epsilon() *
-            (sv_count > 0 ? svd.singularValues()(0)
-                          : typename Eigen::NumTraits<Scalar>::Real(0.));
-        Eigen::Index rank_idx = 0;
-        while (rank_idx < sv_count && svd.singularValues()(rank_idx) > tol) {
-          ++rank_idx;
-        }
-        const Eigen::Index np_i = static_cast<Eigen::Index>(np);
-        const Eigen::Index nullity = np_i - rank_idx;
-        YZp_[i].setZero();
-        if (rank_idx > 0) {
-          YZp_[i].leftCols(rank_idx) = svd.matrixU().leftCols(rank_idx);
-        }
-        if (nullity > 0) {
-          YZp_[i].middleCols(rank_idx, nullity) =
-              svd.matrixV().rightCols(nullity);
-        }
-        Vpp_rank_[i] = static_cast<std::size_t>(rank_idx);
-        const std::size_t rank = Vpp_rank_[i];
-        const Eigen::Index rank_eig = static_cast<Eigen::Index>(rank);
-        // Build reduced system
-        Vpy_[i].setZero();
-        Vyy_[i].setZero();
-        if (rank_eig > 0) {
-          Vpy_[i].leftCols(rank_eig).noalias() =
-              Vpp_phase_[i] * YZp_[i].leftCols(rank_eig);
-          Vyy_[i].topLeftCorner(rank_eig, rank_eig).noalias() =
-              YZp_[i].leftCols(rank_eig).transpose() *
-              Vpy_[i].leftCols(rank_eig);
-        }
-        if (rank_eig < np_i) {
-          Vyy_[i]
-              .bottomRightCorner(np_i - rank_eig, np_i - rank_eig)
-              .setIdentity();
-        }
-        Vyy_llt_[i].compute(Vyy_[i]);
-        if (Vyy_llt_[i].info() != Eigen::Success) {
-          throw_pretty("parameter backward error: Vyy is not PD");
-        }
-        Vy_[i].setZero();
-        Vxy_[i].setZero();
-        if (rank_eig > 0) {
-          Vy_[i].head(rank_eig).noalias() =
-              YZp_[i].leftCols(rank_eig).transpose() * Vp_phase_[i];
-          Vxy_[i].leftCols(rank_eig).noalias() =
-              Vpx_phase_[i].transpose() * YZp_[i].leftCols(rank_eig);
-        }
-        kp_y_[i] = Vy_[i];
-        Vyy_llt_[i].solveInPlace(kp_y_[i]);
-        kp_[i].noalias() = YZp_[i] * kp_y_[i];
-        Kp_y_[i].setZero();
-        if (rank_eig > 0) {
-          Kp_y_[i].topRows(rank_eig) = Vxy_[i].leftCols(rank_eig).transpose();
-        }
-        Vyy_llt_[i].solveInPlace(Kp_y_[i]);
-        Kp_[i].noalias() = YZp_[i] * Kp_y_[i];
+        factorNullParameterHessian(i);
+        kp_[i] = Vp_phase_[i];
+        solveParameterSystem(i, kp_[i]);
+        Kp_[i] = Vpx_phase_[i];
+        solveParameterSystem(i, Kp_[i]);
       }
       break;
     }
@@ -1973,6 +2011,7 @@ void SolverFDDPTpl<Scalar>::paramsPass() {
         if (np == 0) {
           continue;
         }
+        Vpp_rank_[i] = ps_[i].size();
         Vpp_llt_[i].compute(Vpp_phase_[i]);
         if (Vpp_llt_[i].info() != Eigen::Success) {
           STOP_PROFILER("SolverFDDP::paramsPassQP");
@@ -2111,7 +2150,7 @@ void SolverFDDPTpl<Scalar>::paramsBatchPass() {
       continue;
     }
     Kpc_[i] = Vpc_phase_[i];
-    Vpp_llt_[i].solveInPlace(Kpc_[i]);
+    solveParameterSystem(i, Kpc_[i]);
     dPc_[i] = -Kpc_[i];
   }
 }

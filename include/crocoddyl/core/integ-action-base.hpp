@@ -20,17 +20,17 @@
 #include "crocoddyl/core/utils/deprecate.hpp"
 
 namespace crocoddyl {
-namespace detail {
+namespace internal {
 
 template <typename Model>
-Model* check_integrated_action_data_model(Model* const model) {
+Model* checkIntegratedActionDataModel(Model* const model) {
   if (model == nullptr) {
     throw_pretty("Invalid argument: model is null");
   }
   return model;
 }
 
-}  // namespace detail
+}  // namespace internal
 
 /**
  * @brief Abstract class for an integrated action model
@@ -120,7 +120,7 @@ class IntegratedActionModelAbstractTpl
       std::shared_ptr<ControlParametrizationModelAbstract> control = nullptr,
       std::shared_ptr<IntegratorTime> integrator_time = nullptr);
 
-  virtual ~IntegratedActionModelAbstractTpl() = default;
+  ~IntegratedActionModelAbstractTpl() override = default;
 
   using Base::createData;
   /** @brief Allocate data for the selected backend. */
@@ -195,21 +195,16 @@ class IntegratedActionModelAbstractTpl
   using Base::u_lb_;
   using Base::u_ub_;
 
-  IntegratedActionModelAbstractTpl()
-      : differential_(nullptr),
-        dynamics_(nullptr),
-        costs_(nullptr),
-        constraints_(nullptr),
-        control_(nullptr),
-        params_(nullptr),
-        integrator_time_(std::make_shared<IntegratorTime>(Scalar(0.), false)),
-        time_step_(0.),
-        time_step2_(0.),
-        with_cost_residual_(false) {}
+  IntegratedActionModelAbstractTpl();
 
   void init();
   void refresh_integrator_time();
   void refresh_constraint_bounds() const;
+
+  /** @brief Attach scalar-cast parameters to the target integrator. */
+  template <typename NewScalar>
+  void castParametersTo(
+      IntegratedActionModelAbstractTpl<NewScalar>& target) const;
 
   std::shared_ptr<DifferentialActionModelAbstract> differential_;
   std::shared_ptr<DynamicsModelAbstract> dynamics_;
@@ -244,7 +239,7 @@ struct IntegratedActionDataAbstractTpl : public ActionDataAbstractTpl<_Scalar> {
 
   template <template <typename Scalar> class Model>
   explicit IntegratedActionDataAbstractTpl(Model<Scalar>* const model)
-      : Base(detail::check_integrated_action_data_model(model)) {}
+      : Base(internal::checkIntegratedActionDataModel(model)) {}
   virtual ~IntegratedActionDataAbstractTpl() = default;
 
   using Base::cost;

@@ -6,6 +6,8 @@
 // All rights reserved.
 ///////////////////////////////////////////////////////////////////////////////
 
+#include <algorithm>
+
 namespace crocoddyl {
 
 template <typename Scalar>
@@ -35,6 +37,7 @@ void SolverIntroTpl<Scalar>::resizeRunningData() {
   const std::size_t ndx = problem_->get_ndx();
   const std::vector<std::shared_ptr<ActionModelAbstract>>& models =
       problem_->get_runningModels();
+  std::size_t max_nz = 0;
   for (std::size_t t = 0; t < T; ++t) {
     const std::shared_ptr<ActionModelAbstract>& model = models[t];
     const std::size_t nu = model->get_nu();
@@ -43,6 +46,7 @@ void SolverIntroTpl<Scalar>::resizeRunningData() {
                   "Invalid argument: the number of equality constraints must "
                   "not exceed the control dimension.");
     const std::size_t nz = eq_solver_ == Schur ? nh : nu - nh;
+    if (nh > 0) max_nz = std::max(max_nz, nz);
     KQuu_2Qxu_[t].conservativeResize(ndx, nu);
     YZ_[t].conservativeResize(nu, nu);
     Hy_[t].conservativeResize(nh, nh);
@@ -50,9 +54,7 @@ void SolverIntroTpl<Scalar>::resizeRunningData() {
     Qzz_[t].conservativeResize(nz, nz);
     Qxz_[t].conservativeResize(ndx, nz);
     Quz_[t].conservativeResize(nu, nz);
-    QzzinvQzu_[t].conservativeResize(nz, nu);
     Qpz_[t].conservativeResize(model->get_np(), nz);
-    Qzx_[t].conservativeResize(nz, ndx);
     Pn_[t].conservativeResize(nz, model->get_np());
     QuuP_2Qpu_[t].conservativeResize(nu, model->get_np());
     kz_[t].conservativeResize(nu);
@@ -67,6 +69,7 @@ void SolverIntroTpl<Scalar>::resizeRunningData() {
     Hu_qr_[t] = Eigen::ColPivHouseholderQR<MatrixXs>(nu, nh);
     Hy_lu_[t] = Eigen::PartialPivLU<MatrixXs>(nh);
   }
+  Qzx_.resize(eq_solver_ == Schur ? 0 : max_nz, ndx);
   STOP_PROFILER("SolverIntro::resizeRunningData");
 }
 
@@ -202,9 +205,7 @@ void SolverIntroTpl<Scalar>::allocateData() {
   Qzz_.resize(T);
   Qxz_.resize(T);
   Quz_.resize(T);
-  QzzinvQzu_.resize(T);
   Qpz_.resize(T);
-  Qzx_.resize(T);
   Pn_.resize(T);
   QuuP_2Qpu_.resize(T);
   kz_.resize(T);
@@ -220,6 +221,7 @@ void SolverIntroTpl<Scalar>::allocateData() {
   Hy_lu_.resize(T);
   const std::vector<std::shared_ptr<ActionModelAbstract>>& models =
       problem_->get_runningModels();
+  std::size_t max_nz = 0;
   for (std::size_t t = 0; t < T; ++t) {
     const std::shared_ptr<ActionModelAbstract>& model = models[t];
     const std::size_t nu = model->get_nu();
@@ -229,6 +231,7 @@ void SolverIntroTpl<Scalar>::allocateData() {
                   "Invalid argument: the number of equality constraints must "
                   "not exceed the control dimension.");
     const std::size_t nz = eq_solver_ == Schur ? nh : nu - nh;
+    if (nh > 0) max_nz = std::max(max_nz, nz);
     Hu_rank_[t] = nh;
     KQuu_2Qxu_[t] = MatrixXsRowMajor::Zero(ndx, nu);
     YZ_[t] = MatrixXs::Zero(nu, nu);
@@ -237,9 +240,7 @@ void SolverIntroTpl<Scalar>::allocateData() {
     Qzz_[t] = MatrixXs::Zero(nz, nz);
     Qxz_[t] = MatrixXs::Zero(ndx, nz);
     Quz_[t] = MatrixXs::Zero(nu, nz);
-    QzzinvQzu_[t] = MatrixXs::Zero(nz, nu);
     Qpz_[t] = MatrixXs::Zero(np, nz);
-    Qzx_[t] = MatrixXs::Zero(nz, ndx);
     Pn_[t] = MatrixXs::Zero(nz, np);
     QuuP_2Qpu_[t] = MatrixXs::Zero(nu, np);
     kz_[t] = VectorXs::Zero(nu);
@@ -254,6 +255,7 @@ void SolverIntroTpl<Scalar>::allocateData() {
     Hu_qr_[t] = Eigen::ColPivHouseholderQR<MatrixXs>(nu, nh);
     Hy_lu_[t] = Eigen::PartialPivLU<MatrixXs>(nh);
   }
+  Qzx_.resize(eq_solver_ == Schur ? 0 : max_nz, ndx);
   // Terminal constraint data
   const std::size_t nh_T = problem_->get_terminalModel()->get_nh_T();
   Kcs_.resize(T);
@@ -278,37 +280,34 @@ void SolverIntroTpl<Scalar>::calcLuNullDir() {
       problem_->get_runningModels();
   const std::vector<std::shared_ptr<ActionDataAbstract>>& datas =
       problem_->get_runningDatas();
-#ifdef CROCODDYL_WITH_MULTITHREADING
-#pragma omp parallel for num_threads(problem_->get_nthreads())
-#endif
-  for (std::size_t t = 0; t < T; ++t) {
+  parallelFor(0, T, problem_->get_nthreads(), [&](const std::size_t t) {
     const std::shared_ptr<ActionModelAbstract>& model = models[t];
     const std::shared_ptr<ActionDataAbstract>& data = datas[t];
     if (model->get_nu() > 0 && model->get_nh() > 0) {
       const std::size_t nh = model->get_nh();
-      Hu_lu_[t].compute(data->Hu);
-      Hu_rank_[t] = Hu_lu_[t].rank();
+      auto& lu = Hu_lu_[t];
+      lu.compute(data->Hu);
+      Hu_rank_[t] = lu.rank();
       if (Hu_rank_[t] != nh) {
         throw_pretty("constrained backward error: Hu is rank deficient");
       }
       YZ_[t].leftCols(Hu_rank_[t]).noalias() =
-          (Hu_lu_[t].permutationP() * data->Hu).transpose();
-      YZ_[t].rightCols(model->get_nu() - Hu_rank_[t]) = Hu_lu_[t].kernel();
-      const Eigen::Block<MatrixXs, Eigen::Dynamic, Eigen::Dynamic,
-                         Eigen::RowMajor>
-          Y = YZ_[t].leftCols(Hu_rank_[t]);
-      Hy_[t].noalias() = data->Hu * Y;
-      Hy_lu_[t].compute(Hy_[t]);
-      ks_[t].noalias() = Hy_lu_[t].solve(data->h);
-      Ks_[t].noalias() = Hy_lu_[t].solve(data->Hx);
-      kz_[t].noalias() = Y * ks_[t];
-      Kz_[t].noalias() = Y * Ks_[t];
-      if (this->n_phases_ > 0 && model->get_np() > 0) {
-        Ps_[t].noalias() = Hy_lu_[t].solve(data->Hp);
-        Pz_[t].noalias() = Y * Ps_[t];
+          (lu.permutationP() * data->Hu).transpose();
+      const std::size_t nz = model->get_nu() - nh;
+      if (nz > 0) {
+        // PAQ = LU with full row rank. The kernel is Q [-U11^-1 U12; I].
+        auto& Z = Quz_[t];
+        Z.topRows(nh) = -lu.matrixLU().topRightCorner(nh, nz);
+        lu.matrixLU()
+            .topLeftCorner(nh, nh)
+            .template triangularView<Eigen::Upper>()
+            .solveInPlace(Z.topRows(nh));
+        Z.bottomRows(nz).setIdentity();
+        YZ_[t].rightCols(nz).noalias() = lu.permutationQ() * Z;
       }
+      computeRangePolicy(t, *model, *data);
     }
-  }
+  });
   STOP_PROFILER("SolverIntro::calcLuNullDir");
 }
 
@@ -320,36 +319,48 @@ void SolverIntroTpl<Scalar>::calcQrNullDir() {
       problem_->get_runningModels();
   const std::vector<std::shared_ptr<ActionDataAbstract>>& datas =
       problem_->get_runningDatas();
-#ifdef CROCODDYL_WITH_MULTITHREADING
-#pragma omp parallel for num_threads(problem_->get_nthreads())
-#endif
-  for (std::size_t t = 0; t < T; ++t) {
+  parallelFor(0, T, problem_->get_nthreads(), [&](const std::size_t t) {
     const std::shared_ptr<ActionModelAbstract>& model = models[t];
     const std::shared_ptr<ActionDataAbstract>& data = datas[t];
     if (model->get_nu() > 0 && model->get_nh() > 0) {
       const std::size_t nh = model->get_nh();
       Hu_qr_[t].compute(data->Hu.transpose());
-      YZ_[t] = Hu_qr_[t].householderQ();
+      auto work = QuuinvHuT_[t].col(0);
+      Hu_qr_[t].householderQ().evalTo(YZ_[t], work);
       Hu_rank_[t] = Hu_qr_[t].rank();
       if (Hu_rank_[t] != nh) {
         throw_pretty("constrained backward error: Hu is rank deficient");
       }
-      const Eigen::Block<MatrixXs, Eigen::Dynamic, Eigen::Dynamic,
-                         Eigen::RowMajor>
-          Y = YZ_[t].leftCols(Hu_rank_[t]);
-      Hy_[t].noalias() = data->Hu * Y;
-      Hy_lu_[t].compute(Hy_[t]);
-      ks_[t].noalias() = Hy_lu_[t].solve(data->h);
-      Ks_[t].noalias() = Hy_lu_[t].solve(data->Hx);
-      kz_[t].noalias() = Y * ks_[t];
-      Kz_[t].noalias() = Y * Ks_[t];
-      if (this->n_phases_ > 0 && model->get_np() > 0) {
-        Ps_[t].noalias() = Hy_lu_[t].solve(data->Hp);
-        Pz_[t].noalias() = Y * Ps_[t];
-      }
+      computeRangePolicy(t, *model, *data);
     }
-  }
+  });
   STOP_PROFILER("SolverIntro::calcQrNullDir");
+}
+
+template <typename Scalar>
+void SolverIntroTpl<Scalar>::computeRangePolicy(
+    const std::size_t t, const ActionModelAbstract& model,
+    const ActionDataAbstract& data) {
+  const auto Y = YZ_[t].leftCols(Hu_rank_[t]);
+  Hy_[t].noalias() = data.Hu * Y;
+  auto& lu = Hy_lu_[t];
+  lu.compute(Hy_[t]);
+
+  // Apply the permutation directly into the destination before solving.
+  const auto solve = [&lu](const auto& rhs, auto& dest) {
+    dest.noalias() = lu.permutationP() * rhs;
+    lu.matrixLU().template triangularView<Eigen::UnitLower>().solveInPlace(
+        dest);
+    lu.matrixLU().template triangularView<Eigen::Upper>().solveInPlace(dest);
+  };
+  solve(data.h, ks_[t]);
+  solve(data.Hx, Ks_[t]);
+  kz_[t].noalias() = Y * ks_[t];
+  Kz_[t].noalias() = Y * Ks_[t];
+  if (this->n_phases_ > 0 && model.get_np() > 0) {
+    solve(data.Hp, Ps_[t]);
+    Pz_[t].noalias() = Y * Ps_[t];
+  }
 }
 
 template <typename Scalar>
@@ -374,19 +385,19 @@ void SolverIntroTpl<Scalar>::computeNullPolicy(const std::size_t t) {
     if (info != Eigen::Success) {
       throw_pretty("backward error");
     }
+    const auto Qzu = Quz_[t].transpose();
+    auto Qzx = Qzx_.topRows(nullity);
     Qz_[t].noalias() = Z.transpose() * Qu_[t];
     Qxz_[t].noalias() = Qxu_[t] * Z;
-    Qzx_[t] = Qxz_[t].transpose();
-    QzzinvQzu_[t] = Quz_[t].transpose();
+    Qzx = Qxz_[t].transpose();
+    Qz_[t].noalias() -= Qzu * kz_[t];
+    Qzx.noalias() -= Qzu * Kz_[t];
     Qzz_llt_[t].solveInPlace(Qz_[t]);
-    Qzz_llt_[t].solveInPlace(Qzx_[t]);
-    Qzz_llt_[t].solveInPlace(QzzinvQzu_[t]);
-    Qz_[t].noalias() -= QzzinvQzu_[t] * kz_[t];
-    Qzx_[t].noalias() -= QzzinvQzu_[t] * Kz_[t];
+    Qzz_llt_[t].solveInPlace(Qzx);
     k_[t] = kz_[t];
     K_[t] = Kz_[t];
     k_[t].noalias() += Z * Qz_[t];
-    K_[t].noalias() += Z * Qzx_[t];
+    K_[t].noalias() += Z * Qzx;
   } else if (nu > 0) {
     SolverFDDP::computePolicy(t);
   }
@@ -408,7 +419,7 @@ void SolverIntroTpl<Scalar>::parametrizedPolicy(const std::size_t t) {
   }
   if (nh > 0 && (eq_solver_ == LuNull || eq_solver_ == QrNull)) {
     // Null-space parametrized policy:
-    //   P = Pz + Z * (Qzz^{-1} * (Qpu * Z)^T - Qzz^{-1} * Quz^T * Pz)
+    //   P = Pz + Z * Qzz^{-1} * ((Qpu * Z)^T - Quz^T * Pz)
     // with Pz being the particular control response induced by Hp.
     // Qzz_llt_ was already computed in computeNullPolicy.
     const std::size_t rank = Hu_rank_[t];
@@ -418,8 +429,8 @@ void SolverIntroTpl<Scalar>::parametrizedPolicy(const std::size_t t) {
         Z = YZ_[t].rightCols(nullity);
     Qpz_[t].noalias() = Qpu_[t] * Z;
     Pn_[t] = Qpz_[t].transpose();
+    Pn_[t].noalias() -= Quz_[t].transpose() * Pz_[t];
     Qzz_llt_[t].solveInPlace(Pn_[t]);
-    Pn_[t].noalias() -= QzzinvQzu_[t] * Pz_[t];
     P_[t] = Pz_[t];
     P_[t].noalias() += Z * Pn_[t];
   } else if (nh > 0 && eq_solver_ == Schur) {
@@ -459,9 +470,10 @@ void SolverIntroTpl<Scalar>::parametrizedValueFunction(
     KQuu_2Qxu_[t] -= Qxu_[t];
   }
   const std::size_t np = model->get_np();
-  Vpp_sym_.topLeftCorner(np, np).noalias() =
+  auto& workspace = this->getPhaseBackwardWorkspace(t);
+  workspace.Vpp_sym.topLeftCorner(np, np).noalias() =
       Scalar(0.5) * (Vpp_[t] + Vpp_[t].transpose());
-  Vpp_[t] = Vpp_sym_.topLeftCorner(np, np);
+  Vpp_[t] = workspace.Vpp_sym.topLeftCorner(np, np);
   Vpx_f_[t].noalias() = Vpx_[t] * fs_[t];
   STOP_PROFILER("SolverIntro::parametrizedValueFunction");
 }
@@ -519,7 +531,7 @@ void SolverIntroTpl<Scalar>::computeSchurPolicy(const std::size_t t) {
     Ks_[t] = data->Hx;
     Ks_[t].noalias() -= data->Hu * K_[t];
     k_[t].noalias() += QuuinvHuT_[t] * ks_[t];
-    K_[t] += QuuinvHuT_[t] * Ks_[t];
+    K_[t].noalias() += QuuinvHuT_[t] * Ks_[t];
   }
   STOP_PROFILER("SolverIntro::computeSchurPolicy");
 }
@@ -569,7 +581,6 @@ SolverIntroTpl<NewScalar> SolverIntroTpl<Scalar>::cast() const {
   // Setting the abstract parameters
   ret.setCallbacks(vector_cast<NewScalar>(callbacks_));
   ret.set_th_acceptstep(scalar_cast<NewScalar>(th_acceptstep_));
-  ret.set_th_gaptol(scalar_cast<NewScalar>(th_gaptol_));
   ret.set_feasnorm(feasnorm_);
   ret.set_th_stop(
       std::sqrt(std::numeric_limits<NewScalar>::epsilon()) < NewScalar(th_stop_)

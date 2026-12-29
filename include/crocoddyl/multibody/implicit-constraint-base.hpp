@@ -61,7 +61,7 @@ class ImplicitConstraintModelAbstractTpl : public ImplicitConstraintModelBase {
   ImplicitConstraintModelAbstractTpl(std::shared_ptr<StateMultibody> state,
                                      const pinocchio::ReferenceFrame type,
                                      const std::size_t nc);
-  virtual ~ImplicitConstraintModelAbstractTpl() = default;
+  ~ImplicitConstraintModelAbstractTpl() override = default;
 
   /**
    * @brief Compute the implicit-constraint Jacobian and acceleration drift
@@ -90,7 +90,7 @@ class ImplicitConstraintModelAbstractTpl : public ImplicitConstraintModelBase {
    */
   virtual void updateForce(
       const std::shared_ptr<ImplicitConstraintDataAbstract>& data,
-      const VectorXs& force) = 0;
+      const Eigen::Ref<const VectorXs>& force) = 0;
 
   /**
    * @brief Update the stack of spatial-force Jacobians
@@ -182,12 +182,7 @@ class ImplicitConstraintModelAbstractTpl : public ImplicitConstraintModelBase {
   std::size_t nu_;
   pinocchio::FrameIndex id_;        //!< Reference frame id of the constraint
   pinocchio::ReferenceFrame type_;  //!< Type of implicit constraint
-  ImplicitConstraintModelAbstractTpl()
-      : state_(nullptr),
-        nc_(0),
-        nu_(0),
-        id_(0),
-        type_(pinocchio::ReferenceFrame::LOCAL) {}
+  ImplicitConstraintModelAbstractTpl();
 };
 
 template <typename _Scalar>
@@ -235,7 +230,7 @@ struct ImplicitConstraintDataAbstractTpl
     dv0_dq.setZero();
     dtau_dq.setZero();
   }
-  virtual ~ImplicitConstraintDataAbstractTpl() = default;
+  ~ImplicitConstraintDataAbstractTpl() override = default;
 
   using Base::df_du;
   using Base::df_dx;

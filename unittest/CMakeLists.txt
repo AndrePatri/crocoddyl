@@ -31,10 +31,9 @@ if(NOT BUILD_STANDALONE_PYTHON_INTERFACE)
       test_cost_sum
       test_constraints
       test_constraint_manager
-      test_implicit_constraints
       test_multiple_implicit_constraints
       test_kinematic_loop
-      test_generic_contact
+      test_bilateral_contact
       test_multibody_actuation
       test_multibody_inertial_params
       test_parameter_energy_residuals
@@ -46,23 +45,12 @@ if(NOT BUILD_STANDALONE_PYTHON_INTERFACE)
       test_impulse_dynamics
       test_integrator_time
       test_integrator_timeopt_params
-      test_action_integration
       test_params
       test_params_data
       test_parameter_manager
-      test_observer_base
-      test_integrated_observer_base
-      test_observer_euler
-      test_observer_rk
-      test_observer_discretized
-      test_lqr
-      test_contact_costs
-      test_impulse_costs
-      test_contact_constraints
-      test_impulse_constraints
+      test_observer
       test_actions
       test_problem
-      test_problem_abstract
       test_parameterized_problems
       test_parameterized_solvers
       test_cop_support
@@ -127,10 +115,6 @@ if(NOT BUILD_STANDALONE_PYTHON_INTERFACE)
     target_compile_definitions(test_actions PRIVATE EIGEN_RUNTIME_NO_MALLOC)
   endif()
 
-  if(TARGET test_residuals)
-    target_compile_definitions(test_residuals PRIVATE EIGEN_RUNTIME_NO_MALLOC)
-  endif()
-
   if(TARGET test_cost_sum)
     target_compile_definitions(test_cost_sum PRIVATE EIGEN_RUNTIME_NO_MALLOC)
   endif()
@@ -154,30 +138,12 @@ if(NOT BUILD_STANDALONE_PYTHON_INTERFACE)
                                PRIVATE EIGEN_RUNTIME_NO_MALLOC)
   endif()
 
-  if(TARGET test_action_integration)
-    target_compile_definitions(test_action_integration
-                               PRIVATE EIGEN_RUNTIME_NO_MALLOC)
-  endif()
-
-  if(TARGET test_lqr)
-    target_compile_definitions(test_lqr PRIVATE EIGEN_RUNTIME_NO_MALLOC)
-  endif()
-
   if(TARGET test_numdiff)
     target_compile_definitions(test_numdiff PRIVATE EIGEN_RUNTIME_NO_MALLOC)
   endif()
 
-  if(TARGET test_observer_euler)
-    target_compile_definitions(test_observer_euler
-                               PRIVATE EIGEN_RUNTIME_NO_MALLOC)
-  endif()
-
-  if(TARGET test_observer_rk)
-    target_compile_definitions(test_observer_rk PRIVATE EIGEN_RUNTIME_NO_MALLOC)
-  endif()
-  if(TARGET test_observer_discretized)
-    target_compile_definitions(test_observer_discretized
-                               PRIVATE EIGEN_RUNTIME_NO_MALLOC)
+  if(TARGET test_observer)
+    target_compile_definitions(test_observer PRIVATE EIGEN_RUNTIME_NO_MALLOC)
   endif()
 
   if(TARGET test_dynamics)
@@ -191,11 +157,6 @@ if(NOT BUILD_STANDALONE_PYTHON_INTERFACE)
 
   if(TARGET test_impulse_dynamics)
     target_compile_definitions(test_impulse_dynamics
-                               PRIVATE EIGEN_RUNTIME_NO_MALLOC)
-  endif()
-
-  if(TARGET test_problem_abstract)
-    target_compile_definitions(test_problem_abstract
                                PRIVATE EIGEN_RUNTIME_NO_MALLOC)
   endif()
 
@@ -218,8 +179,8 @@ if(NOT BUILD_STANDALONE_PYTHON_INTERFACE)
                                PRIVATE EIGEN_RUNTIME_NO_MALLOC)
   endif()
 
-  if(TARGET test_generic_contact)
-    target_compile_definitions(test_generic_contact
+  if(TARGET test_bilateral_contact)
+    target_compile_definitions(test_bilateral_contact
                                PRIVATE EIGEN_RUNTIME_NO_MALLOC)
   endif()
 

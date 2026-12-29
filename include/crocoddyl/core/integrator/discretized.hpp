@@ -74,7 +74,7 @@ class DiscretizedActionModelTpl : public ActionModelAbstractTpl<_Scalar> {
       std::shared_ptr<DynamicsModelAbstract> dynamics,
       std::shared_ptr<CostModelSum> costs,
       std::shared_ptr<ConstraintModelManager> constraints = nullptr);
-  virtual ~DiscretizedActionModelTpl() = default;
+  ~DiscretizedActionModelTpl() override = default;
 
   using Base::createData;
 
@@ -144,7 +144,7 @@ class DiscretizedActionModelTpl : public ActionModelAbstractTpl<_Scalar> {
       const std::shared_ptr<ActionDataAbstract>& data) override;
 
   /**
-   * @brief Computes the quasic static commands
+   * @brief Computes the quasi-static commands
    *
    * @param[in] data    Discretized action data
    * @param[out] u      Quasi-static commands
@@ -246,7 +246,7 @@ struct DiscretizedActionDataTpl : public ActionDataAbstractTpl<_Scalar> {
       Model<Scalar>* const model,
       const std::shared_ptr<ParameterDataManager>& params_data =
           std::shared_ptr<ParameterDataManager>())
-      : Base(detail::check_integrated_action_data_model(model)) {
+      : Base(internal::checkIntegratedActionDataModel(model)) {
     dynamics = params_data != nullptr
                    ? model->get_dynamics()->createData(params_data)
                    : model->get_dynamics()->createData();
@@ -256,7 +256,7 @@ struct DiscretizedActionDataTpl : public ActionDataAbstractTpl<_Scalar> {
       constraints = model->get_constraints()->createData(dynamics->shared);
     }
   }
-  virtual ~DiscretizedActionDataTpl() = default;
+  ~DiscretizedActionDataTpl() override = default;
 
   std::shared_ptr<DynamicsDataAbstract> dynamics;      //!< Dynamics data
   std::shared_ptr<CostDataSum> costs;                  //!< Cost data

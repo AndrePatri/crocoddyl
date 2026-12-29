@@ -51,7 +51,7 @@ class ActuationMultibodyParamsTpl : public DynamicsParamsAbstractTpl<_Scalar> {
    */
   explicit ActuationMultibodyParamsTpl(
       std::shared_ptr<ActuationModelMultibody> actuation);
-  virtual ~ActuationMultibodyParamsTpl() = default;
+  ~ActuationMultibodyParamsTpl() override = default;
 
   /**
    * @brief Update all joint models from an unconstrained parameter vector
@@ -92,6 +92,12 @@ class ActuationMultibodyParamsTpl : public DynamicsParamsAbstractTpl<_Scalar> {
   /** @brief Cast the parameter and actuation models to another scalar */
   template <typename NewScalar>
   ActuationMultibodyParamsTpl<NewScalar> cast() const;
+
+  /** @brief Cast the parameters using an already cast actuation model. */
+  template <typename NewScalar>
+  ActuationMultibodyParamsTpl<NewScalar> cast(
+      const std::shared_ptr<ActuationModelMultibodyTpl<NewScalar>>& actuation)
+      const;
 
   /** @brief Print the multibody-actuation parameter model */
   virtual void print(std::ostream& os) const override;
@@ -140,7 +146,7 @@ struct ActuationMultibodyParamsDataTpl
         dgamma_dp(checkModel(model)->get_np(), checkModel(model)->get_np()) {
     setZero();
   }
-  virtual ~ActuationMultibodyParamsDataTpl() = default;
+  ~ActuationMultibodyParamsDataTpl() override = default;
 
   /**
    * @brief Resize the action/dynamics partition and specialized buffers

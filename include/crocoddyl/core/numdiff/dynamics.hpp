@@ -47,7 +47,7 @@ class DynamicsModelNumDiffTpl : public DynamicsModelAbstractTpl<_Scalar> {
   /** @brief Construct from a dynamics model and active parameter manager. */
   DynamicsModelNumDiffTpl(std::shared_ptr<Base> model,
                           std::shared_ptr<ParameterManager> params);
-  virtual ~DynamicsModelNumDiffTpl() = default;
+  ~DynamicsModelNumDiffTpl() override = default;
 
   /** @copydoc Base::calc() */
   virtual void calc(const std::shared_ptr<DynamicsDataAbstract>& data,
@@ -58,6 +58,18 @@ class DynamicsModelNumDiffTpl : public DynamicsModelAbstractTpl<_Scalar> {
    * Eigen::Ref<const VectorXs>&) */
   virtual void calc(const std::shared_ptr<DynamicsDataAbstract>& data,
                     const Eigen::Ref<const VectorXs>& x) override;
+
+  void allocateNoiseProjectionData(DynamicsDataAbstract& data) const override;
+
+  void calcNoiseProjection(DynamicsDataAbstract& data,
+                           const Eigen::Ref<const VectorXs>& x,
+                           const Eigen::Ref<const VectorXs>& w) const override;
+
+  void calcDiffNoiseProjection(
+      DynamicsDataAbstract& data, const Eigen::Ref<const VectorXs>& x,
+      const Eigen::Ref<const VectorXs>& w) const override;
+
+  void update_tau(const Eigen::Ref<const VectorXs>& tau_meas) override;
 
   /** @copydoc Base::calcDiff_xu() */
   virtual void calcDiff_xu(const std::shared_ptr<DynamicsDataAbstract>& data,
@@ -80,6 +92,8 @@ class DynamicsModelNumDiffTpl : public DynamicsModelAbstractTpl<_Scalar> {
   virtual std::shared_ptr<DynamicsDataAbstract> createData(
       const std::shared_ptr<ParameterDataManager>& params_data) override;
 
+  bool checkData(const std::shared_ptr<DynamicsDataAbstract>& data) override;
+
   /** @brief Set the active parameter manager on every internal data object. */
   void set_params(const std::shared_ptr<DynamicsDataAbstract>& data,
                   std::shared_ptr<ParameterManager> params) override;
@@ -96,7 +110,7 @@ class DynamicsModelNumDiffTpl : public DynamicsModelAbstractTpl<_Scalar> {
   const std::shared_ptr<Base>& get_model() const;
 
   /** @brief Return the optional active parameter manager. */
-  const std::shared_ptr<ParameterManager>& get_params() const;
+  const std::shared_ptr<ParameterManager>& get_params() const override;
 
   /** @brief Return the finite-difference disturbance. */
   const Scalar get_disturbance() const;
@@ -117,6 +131,7 @@ class DynamicsModelNumDiffTpl : public DynamicsModelAbstractTpl<_Scalar> {
 
   std::shared_ptr<Base> model_;
   std::shared_ptr<ParameterManager> params_;
+  VectorXs xzero_;  //!< Zero state used to scale finite differences
   Scalar e_jac_;
 };
 
@@ -180,6 +195,7 @@ struct DynamicsDataNumDiffTpl : public DynamicsDataAbstractTpl<_Scalar> {
                  : model->get_model()->createData();
     };
     data_0 = create_wrapped_data();
+    this->shared = data_0->shared;
     data_x.reserve(ndx);
     data_u.reserve(nu);
     data_p.reserve(np);
@@ -241,7 +257,11 @@ struct DynamicsDataNumDiffTpl : public DynamicsDataAbstractTpl<_Scalar> {
     };
     if (data_0 == nullptr) {
       data_0 = create_wrapped_data();
+      if (this->projection) {
+        model->allocateNoiseProjectionData(*this);
+      }
     }
+    this->shared = data_0->shared;
     while (data_x.size() < ndx) {
       data_x.push_back(create_wrapped_data());
     }

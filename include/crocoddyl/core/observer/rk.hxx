@@ -6,8 +6,6 @@
 // All rights reserved.
 ///////////////////////////////////////////////////////////////////////////////
 
-#include "crocoddyl/core/integrator/dynamics-parameter-access.hxx"
-
 namespace crocoddyl {
 
 template <typename Scalar>
@@ -94,7 +92,8 @@ void IntegratedObserverModelRKTpl<Scalar>::calc(
          Scalar(2.) * d->dissipative_integral[2] + d->dissipative_integral[3]) *
         time_step_ / Scalar(6.);
   }
-  d->dx.noalias() += this->compute_projected_noise(d, x, u.head(ndx));
+  dynamics_->calcNoiseProjection(*d->dynamics, x, u.head(ndx));
+  d->dx += d->dynamics->projection->wc;
   state_->integrate(x, d->dx, d->xnext);
 
   d->r.setZero();
@@ -132,12 +131,8 @@ void IntegratedObserverModelRKTpl<Scalar>::calc(
   }
 
   const std::shared_ptr<Data> d = cast_data(data);
-  d->g.conservativeResize(this->get_ng_T());
-  d->Gx.conservativeResize(this->get_ng_T(), state_->get_ndx());
-  d->Gp.conservativeResize(this->get_ng_T(), np_);
-  d->h.conservativeResize(this->get_nh_T());
-  d->Hx.conservativeResize(this->get_nh_T(), state_->get_ndx());
-  d->Hp.conservativeResize(this->get_nh_T(), np_);
+  d->resizeConstraints(this->get_ng_T(), this->get_nh_T(), state_->get_ndx(),
+                       np_);
   dynamics_->calc(d->dynamics_stage[0], x);
   costs_->calc(d->costs_stage[0], x);
 
@@ -150,15 +145,15 @@ void IntegratedObserverModelRKTpl<Scalar>::calc(
   d->h.setZero();
 
   if (constraints_ != nullptr) {
-    d->constraints_terminal->resize(constraints_.get(), false);
-    constraints_->calc(d->constraints_terminal, x);
+    d->constraints->resize(constraints_.get(), false);
+    constraints_->calc(d->constraints, x);
     const std::size_t ng_T = constraints_->get_ng_T();
     const std::size_t nh_T = constraints_->get_nh_T();
     if (ng_T != 0u) {
-      d->g.head(ng_T) = d->constraints_terminal->g;
+      d->g.head(ng_T) = d->constraints->g;
     }
     if (nh_T != 0u) {
-      d->h.head(nh_T) = d->constraints_terminal->h;
+      d->h.head(nh_T) = d->constraints->h;
     }
   }
 }
@@ -276,8 +271,6 @@ void IntegratedObserverModelRKTpl<Scalar>::calcDiff(
     d->tmp_ndx_ndx.noalias() = d->costs_stage[i]->Lxx * d->dy_dx[i];
     d->ddli_ddx[i].noalias() = d->dy_dx[i].transpose() * d->tmp_ndx_ndx;
     d->tmp_ndx_nu.noalias() = d->costs_stage[i]->Lxx * d->dy_du[i];
-    d->ddli_dxdu[i].noalias() =
-        d->dy_dx[i].transpose() * (d->costs_stage[i]->Lxu + d->tmp_ndx_nu);
     d->Luu_partialx[i].noalias() =
         d->costs_stage[i]->Lxu.transpose() * d->dy_du[i];
     d->ddli_ddu[i] = d->costs_stage[i]->Luu;
@@ -319,6 +312,8 @@ void IntegratedObserverModelRKTpl<Scalar>::calcDiff(
       d->ddli_dpdx[i].setZero();
       d->ddli_dpdu[i].setZero();
     }
+    d->tmp_ndx_nu += d->costs_stage[i]->Lxu;
+    d->ddli_dxdu[i].noalias() = d->dy_dx[i].transpose() * d->tmp_ndx_nu;
   }
 
   // Differentiate the RK quadrature of dissipative power. The dynamics expose
@@ -430,12 +425,14 @@ void IntegratedObserverModelRKTpl<Scalar>::calcDiff(
   }
 
   state_->Jintegrate(x, d->dx, d->Jfirst, d->Jsecond);
+  dynamics_->calcDiffNoiseProjection(*d->dynamics, x, u.head(ndx));
+  const auto& projection = *d->dynamics->projection;
+  d->ddx_dx += projection.dwc_dx;
   d->Fx.noalias() = d->Jsecond * d->ddx_dx;
   d->Fx += d->Jfirst;
-  d->Fx.noalias() += this->compute_projected_noise_jacobian(d, x, u.head(ndx));
   d->Fp.noalias() = d->Jsecond * d->ddx_dp;
   d->Fu.noalias() = d->Jsecond * d->ddx_du;
-  d->Fu.leftCols(ndx).noalias() = d->Jsecond * d->noise_projector;
+  d->Fu.leftCols(ndx).noalias() = d->Jsecond * projection.N;
 
   d->Gx.setZero();
   d->Gu.setZero();
@@ -515,20 +512,20 @@ void IntegratedObserverModelRKTpl<Scalar>::calcDiff(
   d->Hx.setZero();
   d->Hp.setZero();
   if (constraints_ != nullptr) {
-    d->constraints_terminal->resize(constraints_.get(), false);
-    constraints_->calcDiff(d->constraints_terminal, x);
+    d->constraints->resize(constraints_.get(), false);
+    constraints_->calcDiff(d->constraints, x);
     const std::size_t ng_T = constraints_->get_ng_T();
     const std::size_t nh_T = constraints_->get_nh_T();
     if (ng_T != 0u) {
-      d->Gx.topRows(ng_T) = d->constraints_terminal->Gx;
+      d->Gx.topRows(ng_T) = d->constraints->Gx;
       if (constraints_->get_np() != 0u) {
-        d->Gp.topRows(ng_T) = d->constraints_terminal->Gp;
+        d->Gp.topRows(ng_T) = d->constraints->Gp;
       }
     }
     if (nh_T != 0u) {
-      d->Hx.topRows(nh_T) = d->constraints_terminal->Hx;
+      d->Hx.topRows(nh_T) = d->constraints->Hx;
       if (constraints_->get_np() != 0u) {
-        d->Hp.topRows(nh_T) = d->constraints_terminal->Hp;
+        d->Hp.topRows(nh_T) = d->constraints->Hp;
       }
     }
   }
@@ -563,12 +560,8 @@ void IntegratedObserverModelRKTpl<Scalar>::set_params(
   d->costs = d->costs_stage[0];
   if (constraints_ != nullptr) {
     d->constraints = constraints_->createData(d->dynamics_stage[0]->shared);
-    d->constraints_terminal =
-        constraints_->createData(d->dynamics_stage[0]->shared);
-    d->constraints_terminal->resize(constraints_.get(), false);
   } else {
     d->constraints.reset();
-    d->constraints_terminal.reset();
   }
   update_p(data, params_->zero());
 }
@@ -698,8 +691,7 @@ IntegratedObserverModelRKTpl<Scalar>::cast() const {
     ret.update_tau(this->get_tau_meas().template cast<NewScalar>());
   }
   if (params_ != nullptr) {
-    std::shared_ptr<ParameterManagerNew> params =
-        internal::getDynamicsParameters(dynamics);
+    std::shared_ptr<ParameterManagerNew> params = dynamics->get_params();
     if (params == nullptr) {
       params = std::make_shared<ParameterManagerNew>(
           params_->template cast<NewScalar>());

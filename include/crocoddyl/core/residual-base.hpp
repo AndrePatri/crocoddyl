@@ -77,30 +77,14 @@ class ResidualModelAbstractTpl : public ResidualModelBase {
    * (default true)
    * @param[in] u_dependent  Define if the residual function depends on u
    * (default true)
+   * @param[in] np           Dimension of parameter vector (default 0)
    */
   ResidualModelAbstractTpl(std::shared_ptr<StateAbstract> state,
                            const std::size_t nr, const std::size_t nu,
                            const bool q_dependent = true,
                            const bool v_dependent = true,
-                           const bool u_dependent = true);
-
-  /**
-   * @copybrief ResidualModelAbstractTpl()
-   *
-   * This overload explicitly sets the parameter-vector dimension.
-   *
-   * @param[in] state        State of the system
-   * @param[in] nr           Dimension of residual vector
-   * @param[in] nu           Dimension of control vector
-   * @param[in] q_dependent  Define if the residual function depends on q
-   * @param[in] v_dependent  Define if the residual function depends on v
-   * @param[in] u_dependent  Define if the residual function depends on u
-   * @param[in] np           Dimension of parameter vector
-   */
-  ResidualModelAbstractTpl(std::shared_ptr<StateAbstract> state,
-                           const std::size_t nr, const std::size_t nu,
-                           const bool q_dependent, const bool v_dependent,
-                           const bool u_dependent, const std::size_t np);
+                           const bool u_dependent = true,
+                           const std::size_t np = 0);
 
   /**
    * @copybrief ResidualModelAbstractTpl()
@@ -265,14 +249,7 @@ class ResidualModelAbstractTpl : public ResidualModelBase {
                       //!< on v
   bool u_dependent_;  //!< Label that indicates if the residual function depends
                       //!< on u
-  ResidualModelAbstractTpl()
-      : state_(nullptr),
-        nr_(0),
-        nu_(0),
-        np_(0),
-        q_dependent_(false),
-        v_dependent_(false),
-        u_dependent_(false) {};
+  ResidualModelAbstractTpl();
 };
 
 template <typename _Scalar>

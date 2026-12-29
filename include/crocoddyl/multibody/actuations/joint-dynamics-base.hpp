@@ -55,7 +55,7 @@ class JointDynamicsModelAbstractTpl : public JointDynamicsModelBase {
   JointDynamicsModelAbstractTpl(const pinocchio::JointIndex id,
                                 const std::size_t nq, const std::size_t nv,
                                 const std::size_t nu = 0);
-  virtual ~JointDynamicsModelAbstractTpl() = default;
+  ~JointDynamicsModelAbstractTpl() override = default;
 
   /**
    * @brief Compute joint torque and cache quantities required by calcDiff()
@@ -109,6 +109,9 @@ class JointDynamicsModelAbstractTpl : public JointDynamicsModelBase {
 
   /** @brief Return the physical parameters */
   virtual VectorXs get_parameters() const;
+
+  /** @brief Write the physical parameters into a preallocated vector */
+  virtual void get_parameters(Eigen::Ref<VectorXs> parameters) const;
 
   /** @brief Return the unconstrained parameterization */
   virtual VectorXs get_parametrization() const;
@@ -165,7 +168,7 @@ class JointDynamicsModelAbstractTpl : public JointDynamicsModelBase {
   std::size_t nq_;            //!< Joint configuration dimension
   std::size_t nv_;            //!< Joint velocity and torque dimension
   std::size_t nu_;            //!< Joint command dimension
-  JointDynamicsModelAbstractTpl() : id_(0), nq_(0), nv_(0), nu_(0) {}
+  JointDynamicsModelAbstractTpl();
 };
 
 /**

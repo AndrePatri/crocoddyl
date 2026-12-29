@@ -20,6 +20,17 @@ ResidualModelInertialParametersTpl<Scalar>::ResidualModelInertialParametersTpl(
           param_name) {}
 
 template <typename Scalar>
+ResidualModelInertialParametersTpl<Scalar>::ResidualModelInertialParametersTpl(
+    std::shared_ptr<typename Base::StateAbstract> state,
+    const VectorXs& psi_ref, const std::size_t nu, const std::size_t np,
+    const std::string& param_name)
+    : Base(state, static_cast<std::size_t>(psi_ref.size()), nu,
+           /*q_dependent=*/false, /*v_dependent=*/false,
+           /*u_dependent=*/false, np),
+      psi_ref_(psi_ref),
+      param_name_(param_name) {}
+
+template <typename Scalar>
 void ResidualModelInertialParametersTpl<Scalar>::calc(
     const std::shared_ptr<ResidualDataAbstract>& data,
     const Eigen::Ref<const VectorXs>&, const Eigen::Ref<const VectorXs>&) {
@@ -33,8 +44,11 @@ void ResidualModelInertialParametersTpl<Scalar>::calc(
     throw_pretty(
         "Invalid argument: shared data must provide ParameterDataManagerTpl");
   }
-  internal::ParameterDataManagerAccessTpl<Scalar>::getActiveOffset(*d,
-                                                                   param_name_);
+  ResidualDataInertialParameters* rd =
+      static_cast<ResidualDataInertialParameters*>(data.get());
+  rd->np_offset =
+      internal::ParameterDataManagerAccessTpl<Scalar>::getActiveOffset(
+          *d, param_name_);
   auto it = d->dynamics_params.find(param_name_);
   if (it == d->dynamics_params.end()) {
     throw_pretty("Invalid argument: dynamics_params does not contain '" +
@@ -76,9 +90,6 @@ void ResidualModelInertialParametersTpl<Scalar>::calcDiff(
     throw_pretty(
         "Invalid argument: shared data must provide ParameterDataManagerTpl");
   }
-  rd->np_offset =
-      internal::ParameterDataManagerAccessTpl<Scalar>::getActiveOffset(
-          *d, param_name_);
   auto it = d->dynamics_params.find(param_name_);
   if (it == d->dynamics_params.end()) {
     throw_pretty("Invalid argument: dynamics_params does not contain '" +

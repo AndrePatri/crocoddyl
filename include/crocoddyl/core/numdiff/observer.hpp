@@ -51,7 +51,7 @@ class ObserverModelNumDiffTpl : public ObserverModelAbstractTpl<_Scalar> {
   ObserverModelNumDiffTpl(std::shared_ptr<Base> model,
                           std::shared_ptr<ParameterManager> params,
                           bool with_gauss_approx = false);
-  virtual ~ObserverModelNumDiffTpl() = default;
+  ~ObserverModelNumDiffTpl() override = default;
 
   /// @copydoc Base::calc(data, x, w)
   virtual void calc(const std::shared_ptr<ActionDataAbstract>& data,
@@ -147,8 +147,9 @@ class ObserverModelNumDiffTpl : public ObserverModelAbstractTpl<_Scalar> {
 
   std::shared_ptr<Base> model_;
   std::shared_ptr<ParameterManager> params_;
-  Scalar e_jac_;   //!< FD step for first-order derivatives
-  Scalar e_hess_;  //!< FD step for second-order derivatives
+  VectorXs xzero_;  //!< Zero state used to scale finite differences
+  Scalar e_jac_;    //!< FD step for first-order derivatives
+  Scalar e_hess_;   //!< FD step for second-order derivatives
   bool with_gauss_approx_;
 };
 
@@ -210,21 +211,16 @@ struct ObserverDataNumDiffTpl : public ObserverDataAbstractTpl<_Scalar> {
       data_p.push_back(create_wrapped_data());
     }
   }
-  virtual ~ObserverDataNumDiffTpl() = default;
+  ~ObserverDataNumDiffTpl() override = default;
 
   template <class Model>
   void resize(Model* const model, const bool running_node = true) {
     if (running_node) {
       Base::resize(model, true);
     } else {
-      const std::size_t ng_T = model->get_model()->get_ng_T();
-      const std::size_t nh_T = model->get_model()->get_nh_T();
-      this->g.conservativeResize(ng_T);
-      this->Gx.conservativeResize(ng_T, model->get_state()->get_ndx());
-      this->Gp.conservativeResize(ng_T, model->get_np());
-      this->h.conservativeResize(nh_T);
-      this->Hx.conservativeResize(nh_T, model->get_state()->get_ndx());
-      this->Hp.conservativeResize(nh_T, model->get_np());
+      this->resizeConstraints(model->get_model()->get_ng_T(),
+                              model->get_model()->get_nh_T(),
+                              model->get_state()->get_ndx(), model->get_np());
       Ep.conservativeResize(1, model->get_np());
     }
     const std::size_t ndx = model->get_model()->get_state()->get_ndx();

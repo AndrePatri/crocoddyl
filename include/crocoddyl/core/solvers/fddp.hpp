@@ -121,18 +121,7 @@ class SolverFDDPTpl : public SolverAbstractTpl<_Scalar> {
   /**
    * @brief Initialize the FDDP solver
    *
-   * @param[in] problem      Shooting problem
-   * @param[in] dyn_solver   Type of dynamic solver
-   * @param[in] term_solver  Type of terminal solver
-   */
-  explicit SolverFDDPTpl(std::shared_ptr<ShootingProblem> problem,
-                         const DynamicsSolverType dyn_solver = FeasShoot,
-                         const EqualitySolverType term_solver = LuNull);
-
-  /**
-   * @brief Initialize the FDDP solver for an abstract optimal-control problem
-   *
-   * @param[in] problem        Optimal control / estimation problem
+   * @param[in] problem        Shooting or observation problem
    * @param[in] dyn_solver     Type of dynamic solver
    * @param[in] term_solver    Type of terminal solver
    * @param[in] astate_solver  Type of arrival-state solver
@@ -205,7 +194,7 @@ class SolverFDDPTpl : public SolverAbstractTpl<_Scalar> {
   /**
    * @brief Update the dual and slack variables with a predefined step length
    *
-   * @param[in] steplength  applied step length (\f$0\leq\alpha\leq1\f$)
+   * @param[in] stepLength applied step length (\f$0\leq\alpha\leq1\f$)
    */
   virtual void updateDualsAndSlacks(const Scalar stepLength = Scalar(1.));
 
@@ -379,7 +368,7 @@ class SolverFDDPTpl : public SolverAbstractTpl<_Scalar> {
   // Parameter estimation
 
   /**
-   * @brief Run the parametrized backward pass
+   * @brief Propagate parameter derivatives backward through each phase
    *
    * Computes Vp, Vpx and Vpp (value-function parameter derivatives) backward
    * within each phase. Direct parameter derivatives are restarted at phase
@@ -387,9 +376,13 @@ class SolverFDDPTpl : public SolverAbstractTpl<_Scalar> {
    * phases. The phase-start results are stored in `Vp_phase_`, `Vpx_phase_`,
    * `Vpp_phase_` and `Vpx_f_phase_`.
    *
+   * With OpenMP, phases can run concurrently. Overrides of the parametrized
+   * per-node methods must be thread-safe and use node-local data or the current
+   * worker workspace for temporary storage.
+   *
    * Must be called after `backwardPass()` (it reuses K_, k_, Vx_, Vxx_).
    */
-  virtual void parametrizedBackwardPass();
+  virtual void phaseBackwardPass();
 
   /**
    * @brief Compute the parameter action-value terms Qp, Qpx, Qpp, Qpu
@@ -421,9 +414,10 @@ class SolverFDDPTpl : public SolverAbstractTpl<_Scalar> {
   /**
    * @brief Solve for the optimal parameter direction dps
    *
-   * Factorises `Vpp_phase_` (Cholesky for Schur/None, LU or QR nullspace
-   * for LuNull/QrNull) and computes `kp_`, `Kp_`, `dps_`.  Updates `k_` with
-   * the P*dps contribution.
+   * Factorises `Vpp_phase_` and computes `kp_`, `Kp_`, `dps_`. The LuNull and
+   * QrNull modes use pivoted LU and QR, respectively, to restrict the solve to
+   * the range of a rank-deficient Hessian. Updates `k_` with the P*dps
+   * contribution.
    */
   virtual void paramsPass();
 
@@ -852,6 +846,32 @@ class SolverFDDPTpl : public SolverAbstractTpl<_Scalar> {
   void set_zero_upsilon(const bool zero_upsilon);
 
  protected:
+  struct PhaseBackwardWorkspace {
+    PhaseBackwardWorkspace(const std::size_t ndx, const std::size_t nu,
+                           const std::size_t np)
+        : FxTVxx(MatrixXs::Zero(ndx, ndx)),
+          FpTVxx(MatrixXs::Zero(np, ndx)),
+          FuTVxx(MatrixXs::Zero(nu, ndx)),
+          Vpp_sym(MatrixXs::Zero(np, np)),
+          Vp_next(VectorXs::Zero(np)),
+          Vpp_next(MatrixXs::Zero(np, np)),
+          Vpx_next(MatrixXs::Zero(np, ndx)),
+          Vpx_f_next(VectorXs::Zero(np)) {}
+
+    MatrixXs FxTVxx;
+    MatrixXs FpTVxx;
+    MatrixXs FuTVxx;
+    MatrixXs Vpp_sym;
+    VectorXs Vp_next;
+    MatrixXs Vpp_next;
+    MatrixXs Vpx_next;
+    VectorXs Vpx_f_next;
+  };
+
+  PhaseBackwardWorkspace& getPhaseBackwardWorkspace(const std::size_t t) {
+    return phase_backward_workspaces_[phase_backward_worker_[t]];
+  }
+
   /**
    * @brief Allocate all the internal data needed for the solver
    */
@@ -1007,29 +1027,18 @@ class SolverFDDPTpl : public SolverAbstractTpl<_Scalar> {
   std::vector<MatrixXs> Vpx_phase_;    //!< Phase-start Vpx (np x ndx) per phase
   std::vector<VectorXs> Vpx_f_phase_;  //!< Vpx * f at phase start, per phase
   std::vector<Eigen::LLT<MatrixXs>>
-      Vpp_llt_;  //!< Cholesky of Vpp_phase per phase
+      Vpp_llt_;  //!< Cholesky of the full or projected Hessian per phase
 
   // LuNull / QrNull arrival-state variants (per phase)
-  std::vector<std::size_t> Vpp_rank_;  //!< Rank of Vpp_phase per phase
-  std::vector<MatrixXs> YZp_;  //!< Orth + nullspace of Vpp_phase (np x np)
-  std::vector<MatrixXs> Vpy_;  //!< Vpp_phase * Y  (np x rank)
-  std::vector<MatrixXs> Vyy_;  //!< Y^T Vpy         (rank x rank)
-  std::vector<VectorXs> Vy_;   //!< Y^T Vp_phase    (rank)
-  std::vector<MatrixXs> Vxy_;  //!< Vpx_phase^T Y   (ndx x rank)
-  std::vector<Eigen::LLT<MatrixXs>> Vyy_llt_;  //!< Cholesky of Vyy per phase
-  std::vector<VectorXs> kp_y_;  //!< kp in Y subspace (rank) per phase
-  std::vector<MatrixXs> Kp_y_;  //!< Kp in Y subspace (rank x ndx) per phase
-  std::vector<Eigen::JacobiSVD<MatrixXs>>
-      Vpp_svd_;  //!< SVD workspaces for nullspace parameter branches
+  std::vector<Eigen::Index> Vpp_rank_;  //!< Numerical rank of Vpp_phase
+  std::vector<Eigen::FullPivLU<MatrixXs>> Vpp_lu_;  //!< LU of Vpp_phase
+  std::vector<Eigen::ColPivHouseholderQR<MatrixXs>>
+      Vpp_qr_;                   //!< QR of Vpp_phase
+  std::vector<MatrixXs> Yp_;     //!< Range basis in the first rank columns
+  std::vector<MatrixXs> Vpy_;    //!< Vpp_phase * Yp in the first rank columns
+  std::vector<MatrixXs> Vyy_;    //!< Projected Hessian with identity padding
+  std::vector<MatrixXs> rhs_y_;  //!< Workspace for projected right-hand sides
 
-  MatrixXs FxTVxx_param_;        //!< Scratch for Fx^T * Vxx in parameter pass
-  MatrixXs FpTVxx_param_;        //!< Scratch for Fp^T * Vxx in parameter pass
-  MatrixXs FuTVxx_param_;        //!< Scratch for Fu^T * Vxx in parameter pass
-  MatrixXs Vpp_sym_;             //!< Scratch for symmetrizing Vpp
-  VectorXs Vp_next_;             //!< Next-node parameter gradient scratch
-  MatrixXs Vpp_next_;            //!< Next-node parameter Hessian scratch
-  MatrixXs Vpx_next_;            //!< Next-node parameter-state Hessian scratch
-  VectorXs Vpx_f_next_;          //!< Next-node parameter-state gap product
   MatrixXs Vpc_next_;            //!< Next-node parameter-constraint scratch
   std::vector<VectorXs> qp_c_;   //!< QP linear terms, per phase
   std::vector<VectorXs> qp_x0_;  //!< Zero state used by parameter constraints
@@ -1114,12 +1123,19 @@ class SolverFDDPTpl : public SolverAbstractTpl<_Scalar> {
   using SolverAbstract::steplength_;
   using SolverAbstract::stop_;
   using SolverAbstract::th_acceptstep_;
-  using SolverAbstract::th_gaptol_;
   using SolverAbstract::th_stop_;
   using SolverAbstract::us_;
   using SolverAbstract::us_try_;
   using SolverAbstract::xs_;
   using SolverAbstract::xs_try_;
+
+ private:
+  void backwardPassPhase(const std::size_t phase, const std::size_t worker);
+  void factorNullParameterHessian(const std::size_t phase);
+  void solveParameterSystem(const std::size_t phase, Eigen::Ref<MatrixXs> rhs);
+
+  std::vector<PhaseBackwardWorkspace> phase_backward_workspaces_;
+  std::vector<std::size_t> phase_backward_worker_;  //!< Worker slot per node
 };
 
 }  // namespace crocoddyl

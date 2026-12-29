@@ -6,8 +6,6 @@
 // All rights reserved.
 ///////////////////////////////////////////////////////////////////////////////
 
-#include "crocoddyl/core/integrator/dynamics-parameter-access.hxx"
-
 namespace crocoddyl {
 
 template <typename Scalar>
@@ -50,7 +48,8 @@ void IntegratedObserverModelEulerTpl<Scalar>::calc(
   d->dissipative_E.noalias() = d->dynamics->dissipative_P * time_step_;
   d->dx.head(nv).noalias() = v * time_step_ + a * time_step2_;
   d->dx.tail(nv).noalias() = a * time_step_;
-  d->dx.noalias() += this->compute_projected_noise(d, x, u.head(ndx));
+  dynamics_->calcNoiseProjection(*d->dynamics, x, u.head(ndx));
+  d->dx += d->dynamics->projection->wc;
   state_->integrate(x, d->dx, d->xnext);
 
   costs_->calc(d->costs, x, u);
@@ -92,12 +91,8 @@ void IntegratedObserverModelEulerTpl<Scalar>::calc(
   }
 
   const std::shared_ptr<Data> d = cast_data(data);
-  d->g.conservativeResize(this->get_ng_T());
-  d->Gx.conservativeResize(this->get_ng_T(), state_->get_ndx());
-  d->Gp.conservativeResize(this->get_ng_T(), np_);
-  d->h.conservativeResize(this->get_nh_T());
-  d->Hx.conservativeResize(this->get_nh_T(), state_->get_ndx());
-  d->Hp.conservativeResize(this->get_nh_T(), np_);
+  d->resizeConstraints(this->get_ng_T(), this->get_nh_T(), state_->get_ndx(),
+                       np_);
 
   dynamics_->calc(d->dynamics, x);
   costs_->calc(d->costs, x);
@@ -111,15 +106,15 @@ void IntegratedObserverModelEulerTpl<Scalar>::calc(
   d->h.setZero();
 
   if (constraints_ != nullptr) {
-    d->constraints_terminal->resize(constraints_.get(), false);
-    constraints_->calc(d->constraints_terminal, x);
+    d->constraints->resize(constraints_.get(), false);
+    constraints_->calc(d->constraints, x);
     const std::size_t ng_T = constraints_->get_ng_T();
     const std::size_t nh_T = constraints_->get_nh_T();
     if (ng_T != 0u) {
-      d->g.head(ng_T) = d->constraints_terminal->g;
+      d->g.head(ng_T) = d->constraints->g;
     }
     if (nh_T != 0u) {
-      d->h.head(nh_T) = d->constraints_terminal->h;
+      d->h.head(nh_T) = d->constraints->h;
     }
   }
 }
@@ -161,14 +156,16 @@ void IntegratedObserverModelEulerTpl<Scalar>::calcDiff(
   d->Fx.topRightCorner(nv, nv).diagonal().array() += Scalar(time_step_);
   d->Fp.topRows(nv).noalias() = d->dynamics->Fp * time_step2_;
   d->Fp.bottomRows(nv).noalias() = d->dynamics->Fp * time_step_;
-  d->Fx.noalias() += this->compute_projected_noise_jacobian(d, x, u.head(ndx));
+  dynamics_->calcDiffNoiseProjection(*d->dynamics, x, u.head(ndx));
+  const auto& projection = *d->dynamics->projection;
+  d->Fx += projection.dwc_dx;
   state_->JintegrateTransport(x, d->dx, d->Fx, second);
   state_->Jintegrate(x, d->dx, d->Fx, d->Fx, first, addto);
   state_->JintegrateTransport(x, d->dx, d->Fp, second);
 
   d->Fu.setZero();
   state_->Jintegrate(x, d->dx, d->Jfirst, d->Jsecond, second, setto);
-  d->Fu.leftCols(ndx).noalias() = d->Jsecond * d->noise_projector;
+  d->Fu.leftCols(ndx).noalias() = d->Jsecond * projection.N;
   if (dynamics_nu != 0u) {
     d->ddx_du.topRows(nv).noalias() = d->dynamics->Fu * time_step2_;
     d->ddx_du.bottomRows(nv).noalias() = d->dynamics->Fu * time_step_;
@@ -301,20 +298,20 @@ void IntegratedObserverModelEulerTpl<Scalar>::calcDiff(
   d->Hx.setZero();
   d->Hp.setZero();
   if (constraints_ != nullptr) {
-    d->constraints_terminal->resize(constraints_.get(), false);
-    constraints_->calcDiff(d->constraints_terminal, x);
+    d->constraints->resize(constraints_.get(), false);
+    constraints_->calcDiff(d->constraints, x);
     const std::size_t ng_T = constraints_->get_ng_T();
     const std::size_t nh_T = constraints_->get_nh_T();
     if (ng_T != 0u) {
-      d->Gx.topRows(ng_T) = d->constraints_terminal->Gx;
+      d->Gx.topRows(ng_T) = d->constraints->Gx;
       if (constraints_->get_np() != 0u) {
-        d->Gp.topRows(ng_T) = d->constraints_terminal->Gp;
+        d->Gp.topRows(ng_T) = d->constraints->Gp;
       }
     }
     if (nh_T != 0u) {
-      d->Hx.topRows(nh_T) = d->constraints_terminal->Hx;
+      d->Hx.topRows(nh_T) = d->constraints->Hx;
       if (constraints_->get_np() != 0u) {
-        d->Hp.topRows(nh_T) = d->constraints_terminal->Hp;
+        d->Hp.topRows(nh_T) = d->constraints->Hp;
       }
     }
   }
@@ -400,8 +397,7 @@ IntegratedObserverModelEulerTpl<Scalar>::cast() const {
     ret.update_tau(this->get_tau_meas().template cast<NewScalar>());
   }
   if (params_ != nullptr) {
-    std::shared_ptr<ParameterManagerNew> params =
-        internal::getDynamicsParameters(dynamics);
+    std::shared_ptr<ParameterManagerNew> params = dynamics->get_params();
     if (params == nullptr) {
       params = std::make_shared<ParameterManagerNew>(
           params_->template cast<NewScalar>());

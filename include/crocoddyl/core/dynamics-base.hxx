@@ -24,7 +24,18 @@ DynamicsModelAbstractTpl<Scalar>::DynamicsModelAbstractTpl(
       tau_meas_(VectorXs::Zero(nu)),
       p_lb_(VectorXs::Constant(np, -std::numeric_limits<Scalar>::infinity())),
       p_ub_(VectorXs::Constant(np, std::numeric_limits<Scalar>::infinity())),
-      dyn_type_(dyn_type) {}
+      dyn_type_(dyn_type),
+      u_lb_(VectorXs::Constant(nu, -std::numeric_limits<Scalar>::infinity())),
+      u_ub_(VectorXs::Constant(nu, std::numeric_limits<Scalar>::infinity())) {}
+
+template <typename Scalar>
+DynamicsModelAbstractTpl<Scalar>::DynamicsModelAbstractTpl()
+    : nu_(0),
+      np_(0),
+      ng_(0),
+      nh_(0),
+      state_(nullptr),
+      dyn_type_(DynamicsType::ContinuousControl) {}
 
 template <typename Scalar>
 void DynamicsModelAbstractTpl<Scalar>::calc(
@@ -96,12 +107,40 @@ DynamicsModelAbstractTpl<Scalar>::createData(
 }
 
 template <typename Scalar>
+void DynamicsModelAbstractTpl<Scalar>::allocateNoiseProjectionData(
+    DynamicsDataAbstract& data) const {
+  data.projection = std::make_shared<NoiseProjectionData>(state_->get_ndx());
+}
+
+template <typename Scalar>
+void DynamicsModelAbstractTpl<Scalar>::calcNoiseProjection(
+    DynamicsDataAbstract& data, const Eigen::Ref<const VectorXs>&,
+    const Eigen::Ref<const VectorXs>& w) const {
+  data.projection->N.setIdentity();
+  data.projection->wc = w;
+}
+
+template <typename Scalar>
+void DynamicsModelAbstractTpl<Scalar>::calcDiffNoiseProjection(
+    DynamicsDataAbstract& data, const Eigen::Ref<const VectorXs>&,
+    const Eigen::Ref<const VectorXs>&) const {
+  data.projection->dwc_dx.setZero();
+}
+
+template <typename Scalar>
 void DynamicsModelAbstractTpl<Scalar>::set_params(
     const std::shared_ptr<DynamicsDataAbstract>&,
     std::shared_ptr<ParameterManager>) {
   throw_pretty(
       "Invalid call: set_params is not supported for this dynamics "
       "model");
+}
+
+template <typename Scalar>
+const std::shared_ptr<ParameterManagerTpl<Scalar>>&
+DynamicsModelAbstractTpl<Scalar>::get_params() const {
+  static const std::shared_ptr<ParameterManager> empty;
+  return empty;
 }
 
 template <typename Scalar>
@@ -214,6 +253,18 @@ template <typename Scalar>
 const typename MathBaseTpl<Scalar>::VectorXs&
 DynamicsModelAbstractTpl<Scalar>::get_tau_meas() const {
   return tau_meas_;
+}
+
+template <typename Scalar>
+const typename MathBaseTpl<Scalar>::VectorXs&
+DynamicsModelAbstractTpl<Scalar>::get_u_lb() const {
+  return u_lb_;
+}
+
+template <typename Scalar>
+const typename MathBaseTpl<Scalar>::VectorXs&
+DynamicsModelAbstractTpl<Scalar>::get_u_ub() const {
+  return u_ub_;
 }
 
 template <typename Scalar>

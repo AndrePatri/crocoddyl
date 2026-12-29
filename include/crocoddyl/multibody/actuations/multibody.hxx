@@ -48,24 +48,9 @@ class JointDynamicsModelPassiveTpl
   }
 
   virtual void calcDiff(const std::shared_ptr<JointDynamicsDataAbstract>& data,
-                        const Eigen::Ref<const VectorXs>& q,
-                        const Eigen::Ref<const VectorXs>& v,
-                        const Eigen::Ref<const VectorXs>& u) override {
-    if (static_cast<std::size_t>(q.size()) != this->nq_) {
-      throw_pretty(
-          "Invalid argument: " << "q has wrong dimension (it should be " +
-                                      std::to_string(this->nq_) + ")");
-    }
-    if (static_cast<std::size_t>(v.size()) != this->nv_) {
-      throw_pretty(
-          "Invalid argument: " << "v has wrong dimension (it should be " +
-                                      std::to_string(this->nv_) + ")");
-    }
-    if (static_cast<std::size_t>(u.size()) != this->nu_) {
-      throw_pretty(
-          "Invalid argument: " << "u has wrong dimension (it should be " +
-                                      std::to_string(this->nu_) + ")");
-    }
+                        const Eigen::Ref<const VectorXs>&,
+                        const Eigen::Ref<const VectorXs>&,
+                        const Eigen::Ref<const VectorXs>&) override {
     data->dtau_dq.setZero();
     data->dtau_dv.setZero();
     data->dtau_du.setZero();
@@ -584,7 +569,7 @@ void ActuationModelMultibodyTpl<Scalar>::update_p(
         continue;
       }
       joints_[jid][i]->set_parameters(p.segment(p_offset, joint_np));
-      gamma.segment(p_offset, joint_np) = joints_[jid][i]->get_parameters();
+      joints_[jid][i]->get_parameters(gamma.segment(p_offset, joint_np));
       p_offset += joint_np;
     }
   }

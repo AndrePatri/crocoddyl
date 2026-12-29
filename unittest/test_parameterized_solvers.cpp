@@ -10,21 +10,22 @@
 #define BOOST_TEST_ALTERNATIVE_INIT_API
 
 #include <cmath>
+#include <cstring>
+#include <stdexcept>
 #include <type_traits>
 
 #include "crocoddyl/core/actions/lqr.hpp"
 #include "crocoddyl/core/constraints/residual.hpp"
 #include "crocoddyl/core/costs/residual.hpp"
-#include "crocoddyl/core/integrator/discretized.hpp"
 #include "crocoddyl/core/optctrl/shooting.hpp"
 #include "crocoddyl/core/residuals/parameters.hpp"
 #include "crocoddyl/core/solvers/fddp.hpp"
 #include "crocoddyl/core/solvers/intro.hpp"
-#include "crocoddyl/multibody/dynamics/impulse-forward.hpp"
-#include "crocoddyl/multibody/implicit-constraints/contact.hpp"
-#include "crocoddyl/multibody/implicit-constraints/multiple-implicit-constraints.hpp"
-#include "crocoddyl/multibody/residuals/state.hpp"
-#include "factory/state.hpp"
+#ifdef CROCODDYL_WITH_IPOPT
+#include "crocoddyl/core/optctrl/observation.hpp"
+#include "crocoddyl/core/solvers/ipopt.hpp"
+#endif
+#include "factory/solver.hpp"
 #include "unittest_common.hpp"
 
 using namespace boost::unit_test;
@@ -49,11 +50,11 @@ struct ParameterizedSolverFixture {
   typedef typename crocoddyl::MathBaseTpl<Scalar>::MatrixXs MatrixXs;
   typedef typename crocoddyl::MathBaseTpl<Scalar>::VectorXs VectorXs;
 
-  ParameterizedSolverFixture() {
+  explicit ParameterizedSolverFixture(const std::size_t nh_T = 0) {
     const std::size_t nx = 4;
     phase0_model = std::make_shared<LQR>(nx, 2, 1, 0, 1, true);
     phase1_model = std::make_shared<LQR>(nx, 1, 2, 0, 1, true);
-    terminal_model = std::make_shared<LQR>(nx, 0, 2, 0, 0, true);
+    terminal_model = std::make_shared<LQR>(nx, 0, 2, 0, nh_T, true);
     MatrixXs H0 = MatrixXs::Zero(1, nx + 2 + 1);
     H0(0, nx) = Scalar(1.);
     H0(0, nx + 1) = Scalar(0.5);
@@ -127,6 +128,8 @@ struct ParameterizedSolverFixture {
   std::shared_ptr<Problem> problem;
   std::vector<VectorXs> xs;
   std::vector<VectorXs> us;
+  const std::vector<VectorXs> initial_parameters{
+      VectorXs::Constant(1, Scalar(-0.4)), VectorXs::Constant(2, Scalar(0.5))};
 };
 
 template <typename Scalar>
@@ -195,37 +198,6 @@ struct QuadraticParameterFixture {
   VectorXs optimum;
 };
 
-template <typename Solver>
-struct CandidateExceptionSolver : public Solver {
-  typedef typename Solver::Scalar Scalar;
-
-  explicit CandidateExceptionSolver(
-      const std::shared_ptr<typename Solver::ProblemAbstract>& problem)
-      : Solver(problem) {}
-
-  virtual void computeDirection(const bool recalc = true) override {
-    Solver::computeDirection(recalc);
-    if (mark_accepted_) {
-      this->acceptstep_ = true;
-      mark_accepted_ = false;
-    }
-  }
-
-  virtual void computeCandidate(const Scalar steplength) override {
-    Solver::computeCandidate(steplength);
-    if (throw_candidates_) {
-      throw_pretty("candidate failure");
-    }
-  }
-
-  void stopThrowing() { throw_candidates_ = false; }
-  bool accepted() const { return this->acceptstep_; }
-
- private:
-  bool mark_accepted_ = true;
-  bool throw_candidates_ = true;
-};
-
 template <typename Scalar, typename Solver>
 void check_quadratic_parameter_solver() {
   typedef typename crocoddyl::MathBaseTpl<Scalar>::VectorXs VectorXs;
@@ -262,56 +234,66 @@ void check_quadratic_parameter_solver() {
 }
 
 template <typename Scalar>
-void check_quadratic_parameter_fddp() {
+void test_fddp_parameter_convergence() {
   check_quadratic_parameter_solver<Scalar, crocoddyl::SolverFDDPTpl<Scalar>>();
 }
 
 template <typename Scalar>
-void check_quadratic_parameter_intro() {
+void test_intro_parameter_convergence() {
   check_quadratic_parameter_solver<Scalar, crocoddyl::SolverIntroTpl<Scalar>>();
 }
 
-template <typename Scalar>
-void check_parameterized_fddp() {
-  typedef crocoddyl::SolverFDDPTpl<Scalar> Solver;
-  typedef typename crocoddyl::MathBaseTpl<Scalar>::VectorXs VectorXs;
-  typedef typename std::conditional<std::is_same<Scalar, double>::value, float,
-                                    double>::type OtherScalar;
-  ParameterizedSolverFixture<Scalar> fixture;
-  Solver solver(fixture.problem, crocoddyl::FeasShoot, crocoddyl::LuNull,
-                crocoddyl::AStateNone);
-  std::vector<VectorXs> init_ps(2);
-  init_ps[0] = VectorXs::Constant(1, Scalar(-0.4));
-  init_ps[1] = VectorXs::Constant(2, Scalar(0.5));
-  BOOST_CHECK(!solver.solve(fixture.xs, fixture.us, init_ps, 0, true));
-
-  BOOST_REQUIRE_EQUAL(solver.get_ps().size(), 2);
-  BOOST_CHECK_EQUAL(fixture.params0->get_np(), 1);
-  BOOST_CHECK_EQUAL(fixture.params1->get_np(), 2);
-  BOOST_CHECK_EQUAL(fixture.params0->get_active_set().count("lqr"), 1);
-  BOOST_CHECK_EQUAL(fixture.params0->get_inactive_set().count("inactive"), 1);
-  BOOST_CHECK_EQUAL(fixture.params1->get_active_set().count("lqr"), 1);
-  BOOST_CHECK_EQUAL(fixture.params1->get_inactive_set().count("inactive"), 1);
-  BOOST_CHECK(solver.get_ps()[0].isApprox(init_ps[0]));
-  BOOST_CHECK(solver.get_ps()[1].isApprox(init_ps[1]));
-  BOOST_CHECK(solver.get_ps_try()[0].isApprox(solver.get_ps()[0]));
-  BOOST_CHECK(solver.get_ps_try()[1].isApprox(solver.get_ps()[1]));
-  BOOST_CHECK(fixture.problem->get_paramsData()[0]->params->params->p.isApprox(
-      solver.get_ps()[0]));
-  BOOST_CHECK(fixture.problem->get_paramsData()[1]->params->params->p.isApprox(
-      solver.get_ps()[1]));
-
-  solver.computeDirection(true);
-  const bool malloc_was_allowed = Eigen::internal::set_is_malloc_allowed(false);
+template <typename Solver>
+void check_compute_direction_no_malloc(Solver& solver) {
+  const bool malloc_was_allowed = Eigen::internal::is_malloc_allowed();
+  Eigen::internal::set_is_malloc_allowed(false);
   try {
     for (std::size_t i = 0; i < 100; ++i) {
       solver.computeDirection(true);
     }
-    Eigen::internal::set_is_malloc_allowed(malloc_was_allowed);
   } catch (...) {
     Eigen::internal::set_is_malloc_allowed(malloc_was_allowed);
     throw;
   }
+  Eigen::internal::set_is_malloc_allowed(malloc_was_allowed);
+}
+
+template <typename Scalar>
+void test_fddp_parameter_initialization() {
+  using VectorXs = typename ParameterizedSolverFixture<Scalar>::VectorXs;
+  ParameterizedSolverFixture<Scalar> fixture;
+  crocoddyl::SolverFDDPTpl<Scalar> solver(fixture.problem);
+  const auto& ps = fixture.initial_parameters;
+  BOOST_CHECK(!solver.solve(fixture.xs, fixture.us, ps, 0, true));
+
+  BOOST_REQUIRE_EQUAL(solver.get_ps().size(), ps.size());
+  BOOST_REQUIRE_EQUAL(solver.get_ps_try().size(), ps.size());
+  for (std::size_t i = 0; i < ps.size(); ++i) {
+    BOOST_CHECK(solver.get_ps()[i].isApprox(ps[i]));
+    BOOST_CHECK(solver.get_ps_try()[i].isApprox(ps[i]));
+    BOOST_CHECK(
+        fixture.problem->get_paramsData()[i]->params->params->p.isApprox(
+            ps[i]));
+  }
+
+  const std::vector<VectorXs> wrong_count(1, VectorXs::Zero(1));
+  BOOST_CHECK_THROW(solver.solve(fixture.xs, fixture.us, wrong_count, 0, true),
+                    crocoddyl::Exception);
+  auto wrong_dimension = ps;
+  wrong_dimension[1] = VectorXs::Zero(1);
+  BOOST_CHECK_THROW(
+      solver.solve(fixture.xs, fixture.us, wrong_dimension, 0, true),
+      crocoddyl::Exception);
+}
+
+template <typename Scalar>
+void test_fddp_parameter_direction() {
+  ParameterizedSolverFixture<Scalar> fixture;
+  crocoddyl::SolverFDDPTpl<Scalar> solver(fixture.problem);
+  solver.solve(fixture.xs, fixture.us, fixture.initial_parameters, 0, true);
+  solver.computeDirection(true);
+  check_compute_direction_no_malloc(solver);
+
   BOOST_REQUIRE_EQUAL(solver.get_Vp().size(), fixture.problem->get_T() + 1);
   BOOST_CHECK_EQUAL(solver.get_Vp()[0].size(), 1);
   BOOST_CHECK_EQUAL(solver.get_Vp()[1].size(), 1);
@@ -332,47 +314,189 @@ void check_parameterized_fddp() {
     BOOST_CHECK(solver.get_Vpp_phase()[i].allFinite());
     BOOST_CHECK(solver.get_Vpx_phase()[i].allFinite());
   }
-
-  const Scalar steplength = Scalar(0.25);
-  std::vector<VectorXs> expected_ps_try(solver.get_ps().size());
-  for (std::size_t i = 0; i < solver.get_ps().size(); ++i) {
-    expected_ps_try[i] = solver.get_ps()[i] + steplength * solver.get_dps()[i];
-  }
-  solver.computeCandidate(steplength);
-  for (std::size_t i = 0; i < solver.get_ps().size(); ++i) {
-    BOOST_CHECK(solver.get_ps_try()[i].allFinite());
-    BOOST_CHECK(solver.get_ps_try()[i].isApprox(expected_ps_try[i]));
-  }
-
-  const std::shared_ptr<typename Solver::ProblemAbstract> problem_before =
-      solver.get_problem();
-  const std::vector<VectorXs> ps_before = solver.get_ps();
-  std::vector<VectorXs> manager_ps_before(solver.get_ps().size());
-  for (std::size_t i = 0; i < manager_ps_before.size(); ++i) {
-    manager_ps_before[i] =
-        fixture.problem->get_paramsData()[i]->params->params->p;
-  }
-  BOOST_CHECK_THROW(solver.template cast<OtherScalar>(), crocoddyl::Exception);
-  BOOST_CHECK(solver.get_problem() == problem_before);
-  BOOST_CHECK(fixture.problem == problem_before);
-  for (std::size_t i = 0; i < ps_before.size(); ++i) {
-    BOOST_CHECK(solver.get_ps()[i].isApprox(ps_before[i]));
-    BOOST_CHECK(
-        fixture.problem->get_paramsData()[i]->params->params->p.isApprox(
-            manager_ps_before[i]));
-  }
-  std::vector<VectorXs> wrong_count(1, VectorXs::Zero(1));
-  BOOST_CHECK_THROW(solver.solve(fixture.xs, fixture.us, wrong_count, 0, true),
-                    crocoddyl::Exception);
-  std::vector<VectorXs> wrong_dimension = init_ps;
-  wrong_dimension[1].resize(1);
-  BOOST_CHECK_THROW(
-      solver.solve(fixture.xs, fixture.us, wrong_dimension, 0, true),
-      crocoddyl::Exception);
 }
 
 template <typename Scalar>
-void check_rejected_parameter_restoration() {
+void test_fddp_parameter_candidate() {
+  ParameterizedSolverFixture<Scalar> fixture;
+  crocoddyl::SolverFDDPTpl<Scalar> solver(fixture.problem);
+  const auto& ps = fixture.initial_parameters;
+  solver.solve(fixture.xs, fixture.us, ps, 0, true);
+  solver.computeDirection(true);
+  const Scalar step = Scalar(0.25);
+  solver.computeCandidate(step);
+  for (std::size_t i = 0; i < ps.size(); ++i) {
+    const typename ParameterizedSolverFixture<Scalar>::VectorXs expected =
+        ps[i] + step * solver.get_dps()[i];
+    BOOST_CHECK(solver.get_ps()[i].isApprox(ps[i]));
+    BOOST_CHECK(solver.get_ps_try()[i].isApprox(expected));
+  }
+}
+
+template <typename Scalar>
+void test_fddp_parameter_cast_rejection() {
+  using OtherScalar =
+      typename std::conditional<std::is_same<Scalar, double>::value, float,
+                                double>::type;
+  ParameterizedSolverFixture<Scalar> fixture;
+  crocoddyl::SolverFDDPTpl<Scalar> solver(fixture.problem);
+  const auto& ps = fixture.initial_parameters;
+  solver.solve(fixture.xs, fixture.us, ps, 0, true);
+
+  BOOST_CHECK_THROW(solver.template cast<OtherScalar>(), crocoddyl::Exception);
+  BOOST_CHECK(solver.get_problem() == fixture.problem);
+  for (std::size_t i = 0; i < ps.size(); ++i) {
+    BOOST_CHECK(solver.get_ps()[i].isApprox(ps[i]));
+    BOOST_CHECK(
+        fixture.problem->get_paramsData()[i]->params->params->p.isApprox(
+            ps[i]));
+  }
+}
+
+template <typename Scalar>
+void test_fddp_rank_revealing_parameter_solve() {
+  using Solver = crocoddyl::SolverFDDPTpl<Scalar>;
+  using MatrixXs = typename crocoddyl::MathBaseTpl<Scalar>::MatrixXs;
+  using VectorXs = typename crocoddyl::MathBaseTpl<Scalar>::VectorXs;
+  struct SolverProbe : Solver {
+    using Solver::Kpc_;
+    using Solver::Solver;
+    using Solver::Vpc_phase_;
+  };
+
+  ParameterizedSolverFixture<Scalar> fixture(1);
+  fixture.phase0_model->set_P(MatrixXs::Zero(4, 1));
+  fixture.phase0_model->set_W(MatrixXs::Zero(1, 1));
+  VectorXs basis(2);
+  basis << Scalar(1.), Scalar(-2.);
+  basis.normalize();
+  MatrixXs Fp = MatrixXs::Zero(4, 2);
+  Fp.row(0) = basis.transpose();
+  fixture.phase1_model->set_P(Fp);
+  const MatrixXs W = basis * basis.transpose();
+  fixture.phase1_model->set_W(W);
+  fixture.terminal_model->set_W(W);
+  const std::vector<VectorXs> ps{VectorXs::Zero(1), VectorXs::Zero(2)};
+  const Scalar tolerance = Scalar(100.) * Eigen::NumTraits<Scalar>::epsilon();
+
+  for (const auto mode : {crocoddyl::AStateLuNull, crocoddyl::AStateQrNull}) {
+    SolverProbe solver(fixture.problem, crocoddyl::FeasShoot, crocoddyl::Schur,
+                       mode);
+    solver.solve(fixture.xs, fixture.us, ps, 0, true, Scalar(0.));
+    solver.computeDirection(true);
+
+    BOOST_CHECK(solver.get_kp()[0].isZero());
+    BOOST_CHECK(solver.get_Kp()[0].isZero());
+    BOOST_CHECK(solver.Kpc_[0].isZero());
+    const Scalar curvature = basis.dot(solver.get_Vpp_phase()[1] * basis);
+    BOOST_REQUIRE_GT(curvature, Scalar(0.));
+    const MatrixXs inverse = W / curvature;
+    BOOST_REQUIRE_GT(solver.Vpc_phase_[1].norm(), tolerance);
+    const MatrixXs expected_Kpc = inverse * solver.Vpc_phase_[1];
+    BOOST_CHECK(solver.Kpc_[1].isApprox(expected_Kpc, tolerance));
+    BOOST_CHECK(solver.get_Kp()[1].isApprox(inverse * solver.get_Vpx_phase()[1],
+                                            tolerance));
+    const VectorXs expected_kp = inverse * solver.get_Vp_phase()[1] -
+                                 expected_Kpc * solver.get_beta_plus();
+    BOOST_CHECK(solver.get_kp()[1].isApprox(expected_kp, tolerance));
+  }
+}
+
+#ifdef CROCODDYL_WITH_MULTITHREADING
+template <typename Solver>
+class PhaseBackwardProbe : public Solver {
+ public:
+  using Solver::Solver;
+
+  void parametrizedPolicy(const std::size_t t) override {
+    if (t == 0) workers = omp_get_num_threads();
+    if (fail) throw std::runtime_error(t < 2 ? "first phase" : "final phase");
+    Solver::parametrizedPolicy(t);
+  }
+
+  int workers = 1;
+  bool fail = false;
+};
+
+template <typename Matrix>
+void check_same_coefficients(const std::vector<Matrix>& serial,
+                             const std::vector<Matrix>& parallel) {
+  BOOST_REQUIRE_EQUAL(serial.size(), parallel.size());
+  for (std::size_t i = 0; i < serial.size(); ++i) {
+    BOOST_REQUIRE_EQUAL(serial[i].rows(), parallel[i].rows());
+    BOOST_REQUIRE_EQUAL(serial[i].cols(), parallel[i].cols());
+    if (serial[i].size() > 0) {
+      const std::size_t bytes = static_cast<std::size_t>(serial[i].size()) *
+                                sizeof(typename Matrix::Scalar);
+      BOOST_CHECK_EQUAL(
+          std::memcmp(serial[i].data(), parallel[i].data(), bytes), 0);
+    }
+  }
+}
+
+template <typename Scalar, typename Solver>
+void check_phase_backward_results(ParameterizedSolverFixture<Scalar>& fixture,
+                                  Solver& serial, Solver& parallel) {
+  typedef typename ParameterizedSolverFixture<Scalar>::VectorXs VectorXs;
+  std::vector<VectorXs> xs = fixture.xs;
+  xs[2][0] += Scalar(0.125);
+  const std::vector<VectorXs> ps{VectorXs::Constant(1, Scalar(0.15)),
+                                 VectorXs::Constant(2, Scalar(-0.2))};
+  fixture.problem->set_nthreads(1);
+  serial.solve(xs, fixture.us, ps, 0, false);
+  serial.computeDirection(true);
+  parallel.solve(xs, fixture.us, ps, 0, false);
+  parallel.calcDir();
+  fixture.problem->set_nthreads(2);
+  parallel.computeDirection(false);
+  BOOST_CHECK_EQUAL(serial.workers, 1);
+  if (!omp_get_dynamic() && omp_get_thread_limit() >= 2) {
+    BOOST_CHECK_EQUAL(parallel.workers, 2);
+  }
+
+  check_same_coefficients(serial.get_Vx(), parallel.get_Vx());
+  check_same_coefficients(serial.get_Qpu(), parallel.get_Qpu());
+  check_same_coefficients(serial.get_P(), parallel.get_P());
+  check_same_coefficients(serial.get_Vp(), parallel.get_Vp());
+  check_same_coefficients(serial.get_Vpp(), parallel.get_Vpp());
+  check_same_coefficients(serial.get_Vpx(), parallel.get_Vpx());
+  check_same_coefficients(serial.get_Vp_phase(), parallel.get_Vp_phase());
+  check_same_coefficients(serial.get_Vpp_phase(), parallel.get_Vpp_phase());
+  check_same_coefficients(serial.get_Vpx_phase(), parallel.get_Vpx_phase());
+  check_same_coefficients(serial.get_dps(), parallel.get_dps());
+  check_same_coefficients(serial.get_dxs(), parallel.get_dxs());
+  check_same_coefficients(serial.get_dus(), parallel.get_dus());
+}
+
+template <typename Scalar>
+void test_parallel_phase_backward_pass() {
+  typedef PhaseBackwardProbe<crocoddyl::SolverFDDPTpl<Scalar>> FDDP;
+  typedef PhaseBackwardProbe<crocoddyl::SolverIntroTpl<Scalar>> Intro;
+  ParameterizedSolverFixture<Scalar> fixture;
+  FDDP serial(fixture.problem);
+  FDDP parallel(fixture.problem);
+  check_phase_backward_results(fixture, serial, parallel);
+  parallel.fail = true;
+  BOOST_CHECK_EXCEPTION(parallel.phaseBackwardPass(), std::runtime_error,
+                        [](const std::runtime_error& e) {
+                          return std::string(e.what()) == "final phase";
+                        });
+  parallel.fail = false;
+  BOOST_CHECK_NO_THROW(parallel.phaseBackwardPass());
+
+  for (const auto equality_solver :
+       {crocoddyl::LuNull, crocoddyl::QrNull, crocoddyl::Schur}) {
+    fixture.problem->set_nthreads(1);
+    Intro serial_intro(fixture.problem, crocoddyl::FeasShoot, equality_solver);
+    Intro parallel_intro(fixture.problem, crocoddyl::FeasShoot,
+                         equality_solver);
+    check_phase_backward_results(fixture, serial_intro, parallel_intro);
+  }
+}
+#endif
+
+template <typename Scalar>
+void test_fddp_rejected_parameter_restoration() {
   typedef crocoddyl::ConstraintModelManagerTpl<Scalar> ConstraintManager;
   typedef crocoddyl::ConstraintModelResidualTpl<Scalar> ResidualConstraint;
   typedef crocoddyl::ShootingProblemTpl<Scalar> Problem;
@@ -435,7 +559,7 @@ void check_rejected_parameter_restoration() {
 }
 
 template <typename Scalar>
-void check_mixed_parameter_constraint_restoration() {
+void test_fddp_mixed_parameter_constraint_restoration() {
   typedef crocoddyl::SolverFDDPTpl<Scalar> Solver;
   typedef typename ParameterizedSolverFixture<Scalar>::ActionModel ActionModel;
   typedef typename ParameterizedSolverFixture<Scalar>::ParameterPhaseModel
@@ -497,13 +621,11 @@ void check_mixed_parameter_constraint_restoration() {
 }
 
 template <typename Scalar>
-void check_line_search_exception_rejects_candidate() {
+void test_fddp_parameter_line_search_exception() {
   typedef crocoddyl::SolverFDDPTpl<Scalar> Solver;
   typedef typename crocoddyl::MathBaseTpl<Scalar>::VectorXs VectorXs;
   QuadraticParameterFixture<Scalar> fixture;
-  CandidateExceptionSolver<Solver> solver(
-      std::static_pointer_cast<typename Solver::ProblemAbstract>(
-          fixture.problem));
+  CandidateExceptionSolver<Solver> solver(fixture.problem);
   solver.solve(fixture.xs, fixture.us,
                std::vector<VectorXs>(1, fixture.initial), 1, true);
   BOOST_CHECK(!solver.accepted());
@@ -515,35 +637,7 @@ void check_line_search_exception_rejects_candidate() {
 }
 
 template <typename Scalar>
-void check_nonparameterized_line_search_exception_rejects_candidate() {
-  typedef crocoddyl::ActionModelAbstractTpl<Scalar> ActionModel;
-  typedef crocoddyl::ActionModelLQRTpl<Scalar> LQR;
-  typedef crocoddyl::ShootingProblemTpl<Scalar> Problem;
-  typedef crocoddyl::SolverFDDPTpl<Scalar> Solver;
-  typedef typename crocoddyl::MathBaseTpl<Scalar>::VectorXs VectorXs;
-
-  const std::size_t T = 2;
-  const std::size_t nx = 4;
-  const std::shared_ptr<LQR> running = std::make_shared<LQR>(nx, 2);
-  const std::shared_ptr<LQR> terminal = std::make_shared<LQR>(nx, 0);
-  const std::shared_ptr<Problem> problem = std::make_shared<Problem>(
-      VectorXs::Zero(nx), std::vector<std::shared_ptr<ActionModel>>(T, running),
-      terminal);
-  problem->set_nthreads(1);
-
-  std::vector<VectorXs> us(T, VectorXs::Zero(2));
-  std::vector<VectorXs> xs(T + 1);
-  problem->rollout(us, xs);
-
-  CandidateExceptionSolver<Solver> solver(
-      std::static_pointer_cast<typename Solver::ProblemAbstract>(problem));
-  solver.solve(xs, us, 1, true);
-
-  BOOST_CHECK(!solver.accepted());
-}
-
-template <typename Scalar>
-void check_parameterized_intro_and_no_malloc() {
+void test_intro_parameter_direction() {
   typedef crocoddyl::SolverIntroTpl<Scalar> Solver;
   typedef typename crocoddyl::MathBaseTpl<Scalar>::MatrixXs MatrixXs;
   typedef typename crocoddyl::MathBaseTpl<Scalar>::VectorXs VectorXs;
@@ -595,21 +689,20 @@ void check_parameterized_intro_and_no_malloc() {
           std::is_same<Scalar, float>::value ? Scalar(2e-5) : Scalar(1e-12)));
     }
 
-    const bool malloc_was_allowed =
-        Eigen::internal::set_is_malloc_allowed(false);
-    try {
-      for (std::size_t i = 0; i < 100; ++i) {
-        solver.computeDirection(true);
-      }
-      Eigen::internal::set_is_malloc_allowed(malloc_was_allowed);
-    } catch (...) {
-      Eigen::internal::set_is_malloc_allowed(malloc_was_allowed);
-      throw;
-    }
+    check_compute_direction_no_malloc(solver);
     BOOST_CHECK_EQUAL(solver.get_dps()[0].size(), 1);
     BOOST_CHECK_EQUAL(solver.get_dps()[1].size(), 2);
   }
+}
 
+template <typename Scalar>
+void test_intro_change_equality_solver() {
+  using Solver = crocoddyl::SolverIntroTpl<Scalar>;
+  using VectorXs = typename ParameterizedSolverFixture<Scalar>::VectorXs;
+  ParameterizedSolverFixture<Scalar> fixture;
+  VectorXs p1(2);
+  p1 << Scalar(-0.2), Scalar(0.3);
+  const std::vector<VectorXs> init_ps{VectorXs::Constant(1, Scalar(0.15)), p1};
   Solver solver(fixture.problem, crocoddyl::FeasShoot, crocoddyl::Schur,
                 crocoddyl::LuNull, crocoddyl::AStateNone);
   solver.solve(fixture.xs, fixture.us, init_ps, 0, true);
@@ -624,156 +717,371 @@ void check_parameterized_intro_and_no_malloc() {
   }
 }
 
-template <typename Scalar>
-void check_impulse_node_solvers() {
-  typedef crocoddyl::ActionModelAbstractTpl<Scalar> ActionModel;
-  typedef crocoddyl::ContactModelTpl<Scalar> Contact;
-  typedef crocoddyl::CostModelResidualTpl<Scalar> ResidualCost;
-  typedef crocoddyl::CostModelSumTpl<Scalar> Costs;
-  typedef crocoddyl::DiscretizedActionModelTpl<Scalar> ImpulseAction;
-  typedef crocoddyl::DynamicsDataImpulseForwardTpl<Scalar> ImpulseData;
-  typedef crocoddyl::DynamicsModelImpulseForwardTpl<Scalar> ImpulseDynamics;
-  typedef crocoddyl::ImplicitConstraintModelMultipleTpl<Scalar>
-      ImplicitConstraints;
-  typedef crocoddyl::ResidualModelStateTpl<Scalar> StateResidual;
-  typedef crocoddyl::ShootingProblemTpl<Scalar> Problem;
-  typedef crocoddyl::SolverFDDPTpl<Scalar> SolverFDDP;
-  typedef crocoddyl::SolverIntroTpl<Scalar> SolverIntro;
-  typedef crocoddyl::StateMultibodyTpl<Scalar> State;
-  typedef typename crocoddyl::MathBaseTpl<Scalar>::VectorXs VectorXs;
+#ifdef CROCODDYL_WITH_IPOPT
+void test_ipopt_evaluation_reuse() {
+  struct CountingLQR : crocoddyl::ActionModelLQR {
+    using LQR = crocoddyl::ActionModelLQR;
+    using LQR::LQR;
 
-  const std::shared_ptr<crocoddyl::StateMultibody> state64 =
-      std::static_pointer_cast<crocoddyl::StateMultibody>(
-          StateModelFactory().create(StateModelTypes::StateMultibody_TalosArm));
-  const std::shared_ptr<State> state =
-      std::make_shared<State>(state64->template cast<Scalar>());
-  const std::shared_ptr<ImplicitConstraints> contacts =
-      std::make_shared<ImplicitConstraints>(state, 0);
-  typename Contact::MaskArray mask = {{true, true, true, false, false, false}};
-  const pinocchio::FrameIndex frame_id = static_cast<pinocchio::FrameIndex>(
-      state->get_pinocchio()->frames.size() - 1);
-  contacts->addConstraint(
-      "contact",
-      std::make_shared<Contact>(
-          state, frame_id, pinocchio::SE3Tpl<Scalar>::Identity(),
-          pinocchio::LOCAL_WORLD_ALIGNED, 0, Contact::Vector2s::Zero(), mask));
-  const std::shared_ptr<ImpulseDynamics> dynamics =
-      std::make_shared<ImpulseDynamics>(state, contacts);
-  const std::shared_ptr<Costs> costs = std::make_shared<Costs>(state, 0);
-  const std::shared_ptr<StateResidual> residual =
-      std::make_shared<StateResidual>(state, 0);
-  costs->addCost("state", std::make_shared<ResidualCost>(state, residual),
-                 Scalar(1));
-  const std::shared_ptr<ImpulseAction> impulse =
-      std::make_shared<ImpulseAction>(dynamics, costs);
-  const std::shared_ptr<Problem> problem = std::make_shared<Problem>(
-      state->zero(), std::vector<std::shared_ptr<ActionModel>>(1, impulse),
-      impulse);
-  problem->set_nthreads(1);
-  const std::vector<VectorXs> us(1, VectorXs::Zero(0));
-  std::vector<VectorXs> xs(2);
-  problem->rollout(us, xs);
+    void calc(const std::shared_ptr<ActionDataAbstract>& data,
+              const Eigen::Ref<const VectorXs>& x,
+              const Eigen::Ref<const VectorXs>& u) override {
+      ++calc_calls;
+      LQR::calc(data, x, u);
+    }
 
-  const std::shared_ptr<typename ImpulseAction::ActionDataAbstract>&
-      action_data = problem->get_runningDatas()[0];
-  const std::shared_ptr<typename ImpulseAction::Data> discretized_data =
-      std::dynamic_pointer_cast<typename ImpulseAction::Data>(action_data);
-  BOOST_REQUIRE(discretized_data != nullptr);
-  const std::shared_ptr<ImpulseData> impulse_data =
-      std::dynamic_pointer_cast<ImpulseData>(discretized_data->dynamics);
-  BOOST_REQUIRE(impulse_data != nullptr);
-  BOOST_CHECK_EQUAL(impulse_data->joint->tau.size(), 0);
-  BOOST_CHECK_EQUAL(impulse_data->joint->dtau_dx.rows(), 0);
-  BOOST_CHECK_EQUAL(impulse_data->joint->dtau_du.size(), 0);
+    void calc(const std::shared_ptr<ActionDataAbstract>& data,
+              const Eigen::Ref<const VectorXs>& x) override {
+      ++calc_calls;
+      LQR::calc(data, x);
+    }
 
-  SolverFDDP fddp(problem);
-  BOOST_CHECK_NO_THROW(fddp.solve(xs, us, std::vector<VectorXs>(), 1, true));
-  BOOST_REQUIRE_EQUAL(fddp.get_us().size(), 1);
-  BOOST_CHECK_EQUAL(fddp.get_us()[0].size(), 0);
-  BOOST_CHECK(std::isfinite(static_cast<double>(fddp.get_cost())));
+    void calcDiff(const std::shared_ptr<ActionDataAbstract>& data,
+                  const Eigen::Ref<const VectorXs>& x,
+                  const Eigen::Ref<const VectorXs>& u) override {
+      ++derivative_calls;
+      LQR::calcDiff(data, x, u);
+    }
 
-  SolverIntro intro(problem);
-  BOOST_CHECK_NO_THROW(intro.solve(xs, us, std::vector<VectorXs>(), 1, true));
-  BOOST_REQUIRE_EQUAL(intro.get_us().size(), 1);
-  BOOST_CHECK_EQUAL(intro.get_us()[0].size(), 0);
-  BOOST_CHECK(std::isfinite(static_cast<double>(intro.get_cost())));
-}
+    void calcDiff(const std::shared_ptr<ActionDataAbstract>& data,
+                  const Eigen::Ref<const VectorXs>& x) override {
+      ++derivative_calls;
+      LQR::calcDiff(data, x);
+    }
 
-template <typename Scalar>
-void check_legacy_constructors_and_casts() {
-  typedef crocoddyl::ActionModelAbstractTpl<Scalar> ActionModel;
-  typedef crocoddyl::ActionModelLQRTpl<Scalar> LQR;
-  typedef crocoddyl::ProblemAbstractTpl<Scalar> ProblemAbstract;
-  typedef crocoddyl::ShootingProblemTpl<Scalar> Problem;
-  typedef crocoddyl::SolverFDDPTpl<Scalar> SolverFDDP;
-  typedef crocoddyl::SolverIntroTpl<Scalar> SolverIntro;
-  typedef typename crocoddyl::MathBaseTpl<Scalar>::VectorXs VectorXs;
-  static_assert(std::is_constructible<SolverFDDP, std::shared_ptr<Problem>,
-                                      crocoddyl::DynamicsSolverType,
-                                      crocoddyl::EqualitySolverType>::value,
-                "legacy SolverFDDP constructor must remain available");
-  static_assert(
-      std::is_constructible<
-          SolverIntro, std::shared_ptr<Problem>, crocoddyl::DynamicsSolverType,
-          crocoddyl::EqualitySolverType, crocoddyl::EqualitySolverType>::value,
-      "legacy SolverIntro constructor must remain available");
+    int calc_calls = 0;
+    int derivative_calls = 0;
+  };
 
-  const std::shared_ptr<LQR> model = std::make_shared<LQR>(4, 2);
-  const std::shared_ptr<LQR> terminal = std::make_shared<LQR>(4, 0);
-  const std::shared_ptr<Problem> problem = std::make_shared<Problem>(
-      VectorXs::Zero(4), std::vector<std::shared_ptr<ActionModel>>(2, model),
+  auto running = std::make_shared<CountingLQR>(1, 1);
+  auto terminal = std::make_shared<CountingLQR>(1, 0);
+  auto problem = std::make_shared<crocoddyl::ShootingProblem>(
+      Eigen::VectorXd::Zero(1),
+      std::vector<std::shared_ptr<crocoddyl::ActionModelAbstract>>{running},
       terminal);
-  SolverFDDP fddp(problem, crocoddyl::FeasShoot, crocoddyl::LuNull);
-  SolverIntro intro(problem, crocoddyl::FeasShoot, crocoddyl::LuNull,
-                    crocoddyl::LuNull);
-  const auto fddp_cast = fddp.template cast<typename std::conditional<
-      std::is_same<Scalar, double>::value, float, double>::type>();
-  const auto intro_cast = intro.template cast<typename std::conditional<
-      std::is_same<Scalar, double>::value, float, double>::type>();
-  BOOST_CHECK_EQUAL(fddp_cast.get_problem()->get_T(), problem->get_T());
-  BOOST_CHECK_EQUAL(intro_cast.get_problem()->get_T(), problem->get_T());
+  problem->set_nthreads(1);
+  crocoddyl::IpoptInterface iface(problem);
+  Ipopt::Index n, m, njac, nhess;
+  Ipopt::TNLP::IndexStyleEnum style;
+  BOOST_REQUIRE(iface.get_nlp_info(n, m, njac, nhess, style));
+  Eigen::VectorXd x = Eigen::VectorXd::Zero(n);
+  Eigen::VectorXd constraints(m), grad(n), jac(njac), hess(nhess);
+  double cost;
+  BOOST_REQUIRE(iface.eval_f(n, x.data(), true, cost));
+  BOOST_REQUIRE(iface.eval_g(n, x.data(), false, m, constraints.data()));
+  BOOST_REQUIRE(iface.eval_grad_f(n, x.data(), false, grad.data()));
+  BOOST_REQUIRE(iface.eval_jac_g(n, x.data(), false, m, njac, nullptr, nullptr,
+                                 jac.data()));
+  BOOST_REQUIRE(iface.eval_h(n, x.data(), false, 1., m, nullptr, false, nhess,
+                             nullptr, nullptr, hess.data()));
+  for (const auto& model : {running, terminal}) {
+    BOOST_CHECK_EQUAL(model->calc_calls, 1);
+    BOOST_CHECK_EQUAL(model->derivative_calls, 1);
+  }
 
-  const std::shared_ptr<ProblemAbstract> null_problem;
-  BOOST_CHECK_THROW(SolverFDDP(null_problem, crocoddyl::FeasShoot,
-                               crocoddyl::LuNull, crocoddyl::AStateNone),
-                    crocoddyl::Exception);
-  BOOST_CHECK_THROW(
-      SolverIntro(null_problem, crocoddyl::FeasShoot, crocoddyl::LuNull,
-                  crocoddyl::LuNull, crocoddyl::AStateNone),
-      crocoddyl::Exception);
+  x[0] = 0.1;
+  BOOST_REQUIRE(iface.eval_grad_f(n, x.data(), false, grad.data()));
+  iface.set_xs({Eigen::VectorXd::Ones(1), Eigen::VectorXd::Zero(1)});
+  BOOST_REQUIRE(iface.eval_g(n, x.data(), false, m, constraints.data()));
+  for (const auto& model : {running, terminal}) {
+    BOOST_CHECK_EQUAL(model->calc_calls, 3);
+    BOOST_CHECK_EQUAL(model->derivative_calls, 2);
+  }
 }
+
+class IpoptLQRObserver : public crocoddyl::ObserverModelAbstract {
+ public:
+  CROCODDYL_BASE_DERIVED_CAST(crocoddyl::ActionModelBase, IpoptLQRObserver)
+
+  explicit IpoptLQRObserver(
+      const std::shared_ptr<crocoddyl::ActionModelLQR>& model)
+      : crocoddyl::ObserverModelAbstract(model->get_state(), 1, model->get_nu(),
+                                         model->get_nr(), model->get_ng(),
+                                         model->get_nh(), model->get_ng_T(),
+                                         model->get_nh_T(), model->get_np()),
+        model_(model) {
+    set_g_lb(model->get_g_lb());
+    set_g_ub(model->get_g_ub());
+    set_u_lb(model->get_u_lb());
+    set_u_ub(model->get_u_ub());
+  }
+
+  void calc(const std::shared_ptr<ActionDataAbstract>& data,
+            const Eigen::Ref<const VectorXs>& x,
+            const Eigen::Ref<const VectorXs>& u) override {
+    model_->calc(data, x, u);
+    data->xnext += tau_meas_;
+  }
+
+  void calc(const std::shared_ptr<ActionDataAbstract>& data,
+            const Eigen::Ref<const VectorXs>& x) override {
+    model_->calc(data, x);
+  }
+
+  void calcDiff(const std::shared_ptr<ActionDataAbstract>& data,
+                const Eigen::Ref<const VectorXs>& x,
+                const Eigen::Ref<const VectorXs>& u) override {
+    model_->calcDiff(data, x, u);
+  }
+
+  void calcDiff(const std::shared_ptr<ActionDataAbstract>& data,
+                const Eigen::Ref<const VectorXs>& x) override {
+    model_->calcDiff(data, x);
+  }
+
+  std::shared_ptr<ActionDataAbstract> createData() override {
+    return model_->createData();
+  }
+
+  std::shared_ptr<ActionDataAbstract> createData(
+      const std::shared_ptr<ParameterDataManager>& params_data) override {
+    return model_->createData(params_data);
+  }
+
+  void set_params(const std::shared_ptr<ActionDataAbstract>& data,
+                  std::shared_ptr<ParameterManager> params) override {
+    model_->set_params(data, params);
+  }
+
+  void update_p(const std::shared_ptr<ActionDataAbstract>& data,
+                const Eigen::Ref<const VectorXs>& p) override {
+    model_->update_p(data, p);
+  }
+
+ private:
+  std::shared_ptr<crocoddyl::ActionModelLQR> model_;
+};
+
+void check_ipopt_derivatives(
+    const std::shared_ptr<crocoddyl::ProblemAbstract>& problem,
+    bool fix_initial_state) {
+  crocoddyl::IpoptInterface iface(problem, fix_initial_state);
+  Ipopt::Index n, m, njac, nhess;
+  Ipopt::TNLP::IndexStyleEnum style;
+  BOOST_REQUIRE(iface.get_nlp_info(n, m, njac, nhess, style));
+
+  Eigen::VectorXd x = Eigen::VectorXd::LinSpaced(n, -0.17, 0.23);
+  Eigen::VectorXd grad(n), entries(njac);
+  std::vector<Ipopt::Index> rows(njac), cols(njac);
+  BOOST_REQUIRE(iface.eval_grad_f(n, x.data(), true, grad.data()));
+  BOOST_REQUIRE(iface.eval_jac_g(n, nullptr, false, m, njac, rows.data(),
+                                 cols.data(), nullptr));
+  BOOST_REQUIRE(iface.eval_jac_g(n, x.data(), false, m, njac, nullptr, nullptr,
+                                 entries.data()));
+  Eigen::MatrixXd jac = Eigen::MatrixXd::Zero(m, n);
+  for (Ipopt::Index i = 0; i < njac; ++i) {
+    jac(rows[i], cols[i]) += entries[i];
+  }
+
+  const double eps = 1e-6;
+  Eigen::VectorXd plus(m), minus(m);
+  for (Ipopt::Index i = 0; i < n; ++i) {
+    double cost_plus, cost_minus;
+    const double center = x[i];
+    x[i] = center + eps;
+    BOOST_REQUIRE(iface.eval_f(n, x.data(), true, cost_plus));
+    BOOST_REQUIRE(iface.eval_g(n, x.data(), false, m, plus.data()));
+    x[i] = center - eps;
+    BOOST_REQUIRE(iface.eval_f(n, x.data(), true, cost_minus));
+    BOOST_REQUIRE(iface.eval_g(n, x.data(), false, m, minus.data()));
+    x[i] = center;
+    BOOST_CHECK_SMALL((cost_plus - cost_minus) / (2 * eps) - grad[i], 1e-7);
+    BOOST_CHECK(((plus - minus) / (2 * eps) - jac.col(i)).isZero(1e-7));
+  }
+}
+
+void check_ipopt_constraints(bool observation, bool parametrized) {
+  using namespace crocoddyl;
+  using Eigen::MatrixXd;
+  using Eigen::VectorXd;
+  const std::size_t np0 = parametrized ? 1 : 0;
+  const std::size_t np1 = parametrized ? 2 : 0;
+  auto first = std::make_shared<ActionModelLQR>(1, 1, np0, 1, 1);
+  auto second = std::make_shared<ActionModelLQR>(1, 1, np1, 1, 0);
+  auto terminal = std::make_shared<ActionModelLQR>(1, 0, np1, 1, 1);
+  MatrixXd H0 = MatrixXd::Zero(1, 2 + np0);
+  H0(0, observation ? 0 : 1) = 1.;
+  first->set_H(H0);
+  first->set_h(VectorXd::Constant(1, observation ? -0.1 : -0.2));
+  MatrixXd HT = MatrixXd::Ones(1, 1 + np1);
+  terminal->set_H(HT);
+  terminal->set_h(VectorXd::Constant(1, -0.4));
+  for (const auto& model : {first, second, terminal}) {
+    model->set_G(
+        MatrixXd::Constant(1, 1 + model->get_nu() + model->get_np(), 0.5));
+    model->set_g_lb(VectorXd::Constant(1, -1.));
+    model->set_g_ub(VectorXd::Constant(1, 0.5));
+  }
+  first->set_u_lb(VectorXd::Constant(1, 0.05));
+  second->set_u_lb(VectorXd::Constant(1, -0.3));
+  second->set_u_ub(VectorXd::Constant(1, 0.3));
+
+  std::vector<std::shared_ptr<ParameterPhaseModel>> phase_models;
+  std::vector<VectorXd> init_ps;
+  if (parametrized) {
+    for (const auto& model : {first, second}) {
+      auto params = std::make_shared<ParameterManager>(model->get_state());
+      params->addParam("lqr", std::make_shared<LQRParams>(model->get_state(),
+                                                          model->get_np()));
+      auto constraints = std::make_shared<ConstraintModelManager>(
+          model->get_state(), model->get_nu(), model->get_np());
+      if (model == first) {
+        auto residual = std::make_shared<ResidualModelParameters>(
+            model->get_state(), VectorXd::Constant(np0, 0.15), 1);
+        constraints->addConstraint("parameters",
+                                   std::make_shared<ConstraintModelResidual>(
+                                       model->get_state(), residual));
+      } else {
+        auto residual = std::make_shared<ResidualModelParameters>(
+            model->get_state(), VectorXd::Zero(np1), 1);
+        VectorXd lb(np1);
+        lb << 0.05, -0.25;
+        constraints->addConstraint("parameters",
+                                   std::make_shared<ConstraintModelResidual>(
+                                       model->get_state(), residual, lb,
+                                       VectorXd::Constant(np1, 0.35)));
+      }
+      phase_models.push_back(
+          std::make_shared<ParameterPhaseModel>(params, constraints));
+      init_ps.push_back(VectorXd::Constant(model->get_np(), -0.1));
+    }
+  }
+
+  const VectorXd x0 = VectorXd::Zero(1);
+  std::shared_ptr<ProblemAbstract> problem;
+  if (observation) {
+    const std::vector<VectorXd> torques(2, VectorXd::Constant(1, 0.05));
+    problem = std::make_shared<ObservationProblem>(
+        x0, torques,
+        std::vector<std::vector<std::shared_ptr<ObserverModelAbstract>>>{
+            {std::make_shared<IpoptLQRObserver>(first)},
+            {std::make_shared<IpoptLQRObserver>(second)}},
+        std::make_shared<IpoptLQRObserver>(terminal), phase_models);
+  } else if (parametrized) {
+    problem = std::make_shared<ShootingProblem>(
+        x0,
+        std::vector<std::vector<std::shared_ptr<ActionModelAbstract>>>{
+            {first}, {second}},
+        terminal, phase_models);
+  } else {
+    problem = std::make_shared<ShootingProblem>(
+        x0, std::vector<std::shared_ptr<ActionModelAbstract>>{first, second},
+        terminal);
+  }
+  problem->set_nthreads(1);
+  if (parametrized) check_ipopt_derivatives(problem, !observation);
+
+  SolverIpopt solver(problem, !observation);
+  solver.setStringIpoptOption("sb", "yes");
+  solver.set_th_stop(1e-9);
+  BOOST_REQUIRE(solver.solve({}, {}, init_ps, 100, false));
+  const auto& xs = solver.get_xs();
+  const auto& us = solver.get_us();
+  const double tol = 1e-7;
+  BOOST_CHECK_SMALL(xs[0][0] - (observation ? 0.1 : 0.), tol);
+  BOOST_CHECK_SMALL(problem->calc(xs, us) - solver.get_cost(), tol);
+  const auto checkConstraints = [&](const auto& data, const VectorXd& lb,
+                                    const VectorXd& ub) {
+    BOOST_CHECK(data.h.isZero(tol));
+    BOOST_CHECK((data.g.array() >= lb.array() - tol).all());
+    BOOST_CHECK((data.g.array() <= ub.array() + tol).all());
+  };
+  for (std::size_t t = 0; t < problem->get_T(); ++t) {
+    const auto& model = problem->get_runningModels()[t];
+    const auto& data = problem->get_runningDatas()[t];
+    BOOST_CHECK((data->xnext - xs[t + 1]).isZero(tol));
+    checkConstraints(*data, model->get_g_lb(), model->get_g_ub());
+  }
+  BOOST_CHECK_GE(us[0][0], 0.05 - tol);
+  BOOST_CHECK_LE(std::abs(us[1][0]), 0.3 + tol);
+  checkConstraints(*problem->get_terminalData(), terminal->get_g_lb(),
+                   terminal->get_g_ub());
+  BOOST_REQUIRE_EQUAL(solver.get_ps().size(), phase_models.size());
+  for (std::size_t i = 0; i < phase_models.size(); ++i) {
+    const auto& manager = phase_models[i]->get_constraints();
+    const auto& data = problem->get_paramsData()[i];
+    BOOST_CHECK(data->params->params->p.isApprox(solver.get_ps()[i], tol));
+    checkConstraints(*data->constraints, manager->get_lb(), manager->get_ub());
+  }
+}
+
+void test_ipopt_shooting() {
+  check_ipopt_constraints(false, false);
+  check_ipopt_constraints(false, true);
+}
+
+void test_ipopt_observation() {
+  check_ipopt_constraints(true, false);
+  check_ipopt_constraints(true, true);
+}
+#endif  // CROCODDYL_WITH_IPOPT
+
+void register_fddp_unit_tests() {
+  test_suite* ts = BOOST_TEST_SUITE("test_SolverFDDP_parameterized");
+  ts->add(BOOST_TEST_CASE(&test_fddp_parameter_initialization<double>));
+  ts->add(BOOST_TEST_CASE(&test_fddp_parameter_initialization<float>));
+  ts->add(BOOST_TEST_CASE(&test_fddp_parameter_direction<double>));
+  ts->add(BOOST_TEST_CASE(&test_fddp_parameter_direction<float>));
+  ts->add(BOOST_TEST_CASE(&test_fddp_parameter_candidate<double>));
+  ts->add(BOOST_TEST_CASE(&test_fddp_parameter_candidate<float>));
+  ts->add(BOOST_TEST_CASE(&test_fddp_parameter_convergence<double>));
+  ts->add(BOOST_TEST_CASE(&test_fddp_parameter_convergence<float>));
+  ts->add(BOOST_TEST_CASE(&test_fddp_parameter_cast_rejection<double>));
+  ts->add(BOOST_TEST_CASE(&test_fddp_parameter_cast_rejection<float>));
+  ts->add(BOOST_TEST_CASE(&test_fddp_rank_revealing_parameter_solve<double>));
+  ts->add(BOOST_TEST_CASE(&test_fddp_rank_revealing_parameter_solve<float>));
+  ts->add(BOOST_TEST_CASE(&test_fddp_rejected_parameter_restoration<double>));
+  ts->add(BOOST_TEST_CASE(&test_fddp_rejected_parameter_restoration<float>));
+  ts->add(BOOST_TEST_CASE(
+      &test_fddp_mixed_parameter_constraint_restoration<double>));
+  ts->add(BOOST_TEST_CASE(
+      &test_fddp_mixed_parameter_constraint_restoration<float>));
+  ts->add(BOOST_TEST_CASE(&test_fddp_parameter_line_search_exception<double>));
+  ts->add(BOOST_TEST_CASE(&test_fddp_parameter_line_search_exception<float>));
+  framework::master_test_suite().add(ts);
+}
+
+void register_intro_unit_tests() {
+  test_suite* ts = BOOST_TEST_SUITE("test_SolverIntro_parameterized");
+  ts->add(BOOST_TEST_CASE(&test_intro_parameter_direction<double>));
+  ts->add(BOOST_TEST_CASE(&test_intro_parameter_direction<float>));
+  ts->add(BOOST_TEST_CASE(&test_intro_change_equality_solver<double>));
+  ts->add(BOOST_TEST_CASE(&test_intro_change_equality_solver<float>));
+  ts->add(BOOST_TEST_CASE(&test_intro_parameter_convergence<double>));
+  ts->add(BOOST_TEST_CASE(&test_intro_parameter_convergence<float>));
+  framework::master_test_suite().add(ts);
+}
+
+#ifdef CROCODDYL_WITH_MULTITHREADING
+void register_parallel_unit_tests() {
+  test_suite* ts = BOOST_TEST_SUITE("test_parallel_phase_backward_pass");
+  ts->add(BOOST_TEST_CASE(&test_parallel_phase_backward_pass<double>));
+  ts->add(BOOST_TEST_CASE(&test_parallel_phase_backward_pass<float>));
+  framework::master_test_suite().add(ts);
+}
+#endif
+
+#ifdef CROCODDYL_WITH_IPOPT
+void register_ipopt_unit_tests() {
+  test_suite* ts = BOOST_TEST_SUITE("test_SolverIpopt_constraints");
+  ts->add(BOOST_TEST_CASE(&test_ipopt_evaluation_reuse));
+  ts->add(BOOST_TEST_CASE(&test_ipopt_shooting));
+  ts->add(BOOST_TEST_CASE(&test_ipopt_observation));
+  framework::master_test_suite().add(ts);
+}
+#endif
 
 }  // namespace
 
 bool init_function() {
-  test_suite* ts = BOOST_TEST_SUITE("test_parameterized_solvers");
-  ts->add(BOOST_TEST_CASE(&check_parameterized_fddp<double>));
-  ts->add(BOOST_TEST_CASE(&check_parameterized_fddp<float>));
-  ts->add(BOOST_TEST_CASE(&check_quadratic_parameter_fddp<double>));
-  ts->add(BOOST_TEST_CASE(&check_quadratic_parameter_fddp<float>));
-  ts->add(BOOST_TEST_CASE(&check_quadratic_parameter_intro<double>));
-  ts->add(BOOST_TEST_CASE(&check_quadratic_parameter_intro<float>));
-  ts->add(BOOST_TEST_CASE(&check_rejected_parameter_restoration<double>));
-  ts->add(BOOST_TEST_CASE(&check_rejected_parameter_restoration<float>));
-  ts->add(
-      BOOST_TEST_CASE(&check_mixed_parameter_constraint_restoration<double>));
-  ts->add(
-      BOOST_TEST_CASE(&check_mixed_parameter_constraint_restoration<float>));
-  ts->add(
-      BOOST_TEST_CASE(&check_line_search_exception_rejects_candidate<double>));
-  ts->add(
-      BOOST_TEST_CASE(&check_line_search_exception_rejects_candidate<float>));
-  ts->add(BOOST_TEST_CASE(
-      &check_nonparameterized_line_search_exception_rejects_candidate<double>));
-  ts->add(BOOST_TEST_CASE(
-      &check_nonparameterized_line_search_exception_rejects_candidate<float>));
-  ts->add(BOOST_TEST_CASE(&check_parameterized_intro_and_no_malloc<double>));
-  ts->add(BOOST_TEST_CASE(&check_parameterized_intro_and_no_malloc<float>));
-  ts->add(BOOST_TEST_CASE(&check_impulse_node_solvers<double>));
-  ts->add(BOOST_TEST_CASE(&check_impulse_node_solvers<float>));
-  ts->add(BOOST_TEST_CASE(&check_legacy_constructors_and_casts<double>));
-  ts->add(BOOST_TEST_CASE(&check_legacy_constructors_and_casts<float>));
-  framework::master_test_suite().add(ts);
+  register_fddp_unit_tests();
+  register_intro_unit_tests();
+#ifdef CROCODDYL_WITH_MULTITHREADING
+  register_parallel_unit_tests();
+#endif
+#ifdef CROCODDYL_WITH_IPOPT
+  register_ipopt_unit_tests();
+#endif
   return true;
 }
 

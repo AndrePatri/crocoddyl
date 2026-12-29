@@ -70,7 +70,7 @@ class MultibodyInertialParamsTpl : public DynamicsParamsAbstractTpl<_Scalar> {
       std::shared_ptr<StateMultibody> state,
       std::shared_ptr<InertialParametrizationAbstract> parametrization,
       const std::vector<std::string>& body_names);
-  virtual ~MultibodyInertialParamsTpl() = default;
+  ~MultibodyInertialParamsTpl() override = default;
 
   /** @brief Update selected inertias and their parameter Jacobians. */
   virtual void update(const std::shared_ptr<ParamsDataAbstract>& data,
@@ -125,6 +125,11 @@ class MultibodyInertialParamsTpl : public DynamicsParamsAbstractTpl<_Scalar> {
   template <typename NewScalar>
   MultibodyInertialParamsTpl<NewScalar> cast() const;
 
+  /** @brief Cast the parameters using an already cast multibody state. */
+  template <typename NewScalar>
+  MultibodyInertialParamsTpl<NewScalar> cast(
+      const std::shared_ptr<StateMultibodyTpl<NewScalar>>& state) const;
+
   /** @brief Print dimensions, selection count and parametrization. */
   virtual void print(std::ostream& os) const override;
 
@@ -168,19 +173,12 @@ struct MultibodyInertialParamsDataTpl
       InertialParametrizationAbstract;
   typedef InertialParametrizationDataAbstractTpl<Scalar>
       InertialParametrizationDataAbstract;
-  typedef Eigen::Matrix<Scalar, 10, 1> Vector10s;
-  typedef Eigen::Matrix<Scalar, 10, 10> Matrix10s;
-  typedef std::vector<Vector10s, Eigen::aligned_allocator<Vector10s> >
+  typedef typename MathBase::Vector10s Vector10s;
+  typedef typename MathBase::Matrix10s Matrix10s;
+  typedef std::vector<Vector10s, Eigen::aligned_allocator<Vector10s>>
       Vector10Vector;
-  typedef std::vector<Matrix10s, Eigen::aligned_allocator<Matrix10s> >
+  typedef std::vector<Matrix10s, Eigen::aligned_allocator<Matrix10s>>
       Matrix10Vector;
-
-  static_assert(Vector10s::RowsAtCompileTime == 10 &&
-                    Vector10s::ColsAtCompileTime == 1,
-                "Vector10s must preserve its fixed 10x1 layout");
-  static_assert(Matrix10s::RowsAtCompileTime == 10 &&
-                    Matrix10s::ColsAtCompileTime == 10,
-                "Matrix10s must preserve its fixed 10x10 layout");
 
   /**
    * @brief Allocate data from a non-null compatible model
@@ -209,7 +207,7 @@ struct MultibodyInertialParamsDataTpl
         layout_version_(other.layout_version_) {}
   MultibodyInertialParamsDataTpl& operator=(
       const MultibodyInertialParamsDataTpl&) = delete;
-  virtual ~MultibodyInertialParamsDataTpl() = default;
+  ~MultibodyInertialParamsDataTpl() override = default;
 
   /** @brief Reset inherited and inertial numerical storage without resizing. */
   virtual void setZero() override {

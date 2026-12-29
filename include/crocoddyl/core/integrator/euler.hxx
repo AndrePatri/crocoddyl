@@ -8,8 +8,6 @@
 // All rights reserved.
 ///////////////////////////////////////////////////////////////////////////////
 
-#include "crocoddyl/core/integrator/parameter-cast.hxx"
-
 namespace crocoddyl {
 
 template <typename Scalar>
@@ -126,12 +124,8 @@ void IntegratedActionModelEulerTpl<Scalar>::calc(
   if (dynamics_ != nullptr) {
     this->nr_ = costs_->get_nr();
     d->r.conservativeResize(this->nr_);
-    d->g.conservativeResize(this->get_ng_T());
-    d->Gx.conservativeResize(this->get_ng_T(), this->state_->get_ndx());
-    d->Gp.conservativeResize(this->get_ng_T(), this->np_);
-    d->h.conservativeResize(this->get_nh_T());
-    d->Hx.conservativeResize(this->get_nh_T(), this->state_->get_ndx());
-    d->Hp.conservativeResize(this->get_nh_T(), this->np_);
+    d->resizeConstraints(this->get_ng_T(), this->get_nh_T(), state_->get_ndx(),
+                         this->np_);
   }
 
   d->dx.setZero();
@@ -608,17 +602,11 @@ IntegratedActionModelEulerTpl<Scalar>::cast() const {
                                       constraints_->template cast<NewScalar>())
                                 : nullptr,
         control_->template cast<NewScalar>(), casted_time);
-    if (params_ != nullptr) {
-      const std::shared_ptr<ParameterManagerTpl<NewScalar> > casted_params =
-          detail::cast_integrated_action_params<Scalar, NewScalar>(
-              params_, integrator_time_, casted_time, dynamics);
-      ret.set_params(ret.createData(casted_params->createData()),
-                     casted_params);
-      casted_time->set_time_step(
-          scalar_cast<NewScalar>(integrator_time_->get_time_step()));
-    }
+    this->template castParametersTo<NewScalar>(ret);
     return ret;
-  } else if (control_) {
+  }
+  CROCODDYL_DISABLE_WARNING_DEPRECATED
+  if (control_) {
     ReturnType ret(differential_->template cast<NewScalar>(),
                    control_->template cast<NewScalar>(),
                    scalar_cast<NewScalar>(integrator_time_->get_time_step()),
@@ -630,6 +618,7 @@ IntegratedActionModelEulerTpl<Scalar>::cast() const {
                    with_cost_residual_);
     return ret;
   }
+  CROCODDYL_ENABLE_WARNING_DEPRECATED
 }
 
 template <typename Scalar>

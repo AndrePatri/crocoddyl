@@ -15,6 +15,10 @@ JointDynamicsModelAbstractTpl<Scalar>::JointDynamicsModelAbstractTpl(
     : id_(id), nq_(nq), nv_(nv), nu_(nu) {}
 
 template <typename Scalar>
+JointDynamicsModelAbstractTpl<Scalar>::JointDynamicsModelAbstractTpl()
+    : id_(0), nq_(0), nv_(0), nu_(0) {}
+
+template <typename Scalar>
 std::shared_ptr<JointDynamicsDataAbstractTpl<Scalar> >
 JointDynamicsModelAbstractTpl<Scalar>::createData() {
   return std::allocate_shared<JointDynamicsDataAbstract>(
@@ -38,6 +42,16 @@ template <typename Scalar>
 typename MathBaseTpl<Scalar>::VectorXs
 JointDynamicsModelAbstractTpl<Scalar>::get_parameters() const {
   return VectorXs::Zero(0);
+}
+
+template <typename Scalar>
+void JointDynamicsModelAbstractTpl<Scalar>::get_parameters(
+    Eigen::Ref<VectorXs> parameters) const {
+  const VectorXs value = get_parameters();
+  if (parameters.size() != value.size()) {
+    throw_pretty("Invalid argument: parameters has wrong dimension");
+  }
+  parameters = value;
 }
 
 template <typename Scalar>

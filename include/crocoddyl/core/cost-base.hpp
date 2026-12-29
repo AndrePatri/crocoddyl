@@ -150,7 +150,6 @@ class CostModelAbstractTpl : public CostModelBase {
    *
    * @param[in] state  State of the dynamical system
    * @param[in] nr     Dimension of residual vector
-   * @param[in] nu     Dimension of control vector
    */
   CostModelAbstractTpl(std::shared_ptr<StateAbstract> state,
                        const std::size_t nr);
@@ -290,12 +289,7 @@ class CostModelAbstractTpl : public CostModelBase {
   std::size_t nu_;                                       //!< Control dimension
   std::size_t np_;  //!< Parameter dimension
   VectorXs unone_;  //!< No control vector
-  CostModelAbstractTpl()
-      : state_(nullptr),
-        activation_(nullptr),
-        residual_(nullptr),
-        nu_(0),
-        np_(0) {}
+  CostModelAbstractTpl();
 };
 
 template <typename _Scalar>

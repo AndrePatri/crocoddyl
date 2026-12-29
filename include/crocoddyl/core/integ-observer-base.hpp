@@ -12,19 +12,18 @@
 #include "crocoddyl/core/constraints/constraint-manager.hpp"
 #include "crocoddyl/core/costs/cost-sum.hpp"
 #include "crocoddyl/core/data/observer.hpp"
+#include "crocoddyl/core/dynamics-base.hpp"
 #include "crocoddyl/core/observer-base.hpp"
 #include "crocoddyl/core/params/parameter-manager.hpp"
-#include "crocoddyl/multibody/fwd.hpp"
-#include "crocoddyl/multibody/states/multibody.hpp"
 
 namespace crocoddyl {
 
 /**
  * @brief Abstract class for integrated observer models
  *
- * This class composes a continuous-time multibody dynamics model with observer
- * costs and optional observer constraints. It provides the shared-memory and
- * noise-projection utilities used by concrete observer integrators.
+ * This class composes continuous-time second-order dynamics with observer
+ * costs and optional observer constraints. It provides the shared-memory
+ * utilities used by concrete observer integrators.
  */
 template <typename _Scalar>
 class IntegratedObserverModelAbstractTpl
@@ -46,17 +45,6 @@ class IntegratedObserverModelAbstractTpl
   typedef ConstraintDataManagerTpl<Scalar> ConstraintDataManager;
   typedef ParameterDataManagerTpl<Scalar> ParameterDataManager;
   typedef ParameterManagerTpl<Scalar> ParameterManager;
-  typedef StateMultibodyTpl<Scalar> StateMultibody;
-  typedef DynamicsModelConstrainedForwardTpl<Scalar>
-      DynamicsModelConstrainedForward;
-  typedef DynamicsDataConstrainedForwardTpl<Scalar>
-      DynamicsDataConstrainedForward;
-  typedef DynamicsModelConstrainedInverseTpl<Scalar>
-      DynamicsModelConstrainedInverse;
-  typedef DynamicsDataConstrainedInverseTpl<Scalar>
-      DynamicsDataConstrainedInverse;
-  typedef ImplicitConstraintModelMultipleTpl<Scalar>
-      ImplicitConstraintModelMultiple;
   typedef typename MathBase::VectorXs VectorXs;
   typedef typename MathBase::MatrixXs MatrixXs;
 
@@ -65,7 +53,7 @@ class IntegratedObserverModelAbstractTpl
       std::shared_ptr<CostModelSum> costs,
       std::shared_ptr<ConstraintModelManager> constraints = nullptr,
       const Scalar time_step = Scalar(1e-3));
-  virtual ~IntegratedObserverModelAbstractTpl() = default;
+  ~IntegratedObserverModelAbstractTpl() override = default;
 
   using Base::createData;
 
@@ -104,11 +92,6 @@ class IntegratedObserverModelAbstractTpl
 
   const std::shared_ptr<ParameterManager>& get_params() const;
 
-  const std::shared_ptr<StateMultibody>& get_multibody_state() const;
-
-  const std::shared_ptr<ImplicitConstraintModelMultiple>&
-  get_dynamics_constraints() const;
-
   const Scalar get_dt() const;
 
   void set_dt(const Scalar dt);
@@ -133,38 +116,10 @@ class IntegratedObserverModelAbstractTpl
 
   void refresh_constraint_bounds() const;
 
-  std::shared_ptr<DynamicsDataConstrainedForward> get_forward_data(
-      const std::shared_ptr<Data>& data) const;
-
-  std::shared_ptr<DynamicsDataConstrainedInverse> get_inverse_data(
-      const std::shared_ptr<Data>& data) const;
-
-  std::size_t get_active_constraint_dim() const;
-
-  MatrixXs& compute_noise_projector(const std::shared_ptr<Data>& data,
-                                    const Eigen::Ref<const VectorXs>& x) const;
-
-  VectorXs& compute_projected_noise(const std::shared_ptr<Data>& data,
-                                    const Eigen::Ref<const VectorXs>& x,
-                                    const Eigen::Ref<const VectorXs>& w) const;
-
-  MatrixXs& compute_projected_noise_block_jacobian(
-      const std::shared_ptr<Data>& data, const Eigen::Ref<const VectorXs>& x,
-      const Eigen::Ref<const VectorXs>& w_block,
-      const Eigen::Ref<const VectorXs>& projected_block) const;
-
-  MatrixXs& compute_projected_noise_jacobian(
-      const std::shared_ptr<Data>& data, const Eigen::Ref<const VectorXs>& x,
-      const Eigen::Ref<const VectorXs>& w) const;
-
   std::shared_ptr<DynamicsModelAbstract> dynamics_;
   std::shared_ptr<CostModelSum> costs_;
   std::shared_ptr<ConstraintModelManager> constraints_;
   std::shared_ptr<ParameterManager> params_;
-  std::shared_ptr<StateMultibody> state_multibody_;
-  std::shared_ptr<DynamicsModelConstrainedForward> dynamics_forward_;
-  std::shared_ptr<DynamicsModelConstrainedInverse> dynamics_inverse_;
-  std::shared_ptr<ImplicitConstraintModelMultiple> dynamics_constraints_;
   Scalar time_step_;
   Scalar time_step2_;
   VectorXs u_zero_;
@@ -184,8 +139,6 @@ struct IntegratedObserverDataAbstractTpl
   typedef CostDataSumTpl<Scalar> CostDataSum;
   typedef ConstraintDataManagerTpl<Scalar> ConstraintDataManager;
   typedef DataCollectorObserverTpl<Scalar> DataCollectorObserver;
-  typedef ImplicitConstraintDataMultipleTpl<Scalar>
-      ImplicitConstraintDataMultiple;
   typedef ParameterDataManagerTpl<Scalar> ParameterDataManager;
   typedef typename MathBase::VectorXs VectorXs;
   typedef typename MathBase::MatrixXs MatrixXs;
@@ -195,73 +148,25 @@ struct IntegratedObserverDataAbstractTpl
       Model<Scalar>* const model,
       const std::shared_ptr<ParameterDataManager>& params_data =
           std::shared_ptr<ParameterDataManager>());
-  virtual ~IntegratedObserverDataAbstractTpl() = default;
+  ~IntegratedObserverDataAbstractTpl() override = default;
 
   template <class Model>
   void resize(Model* const model, const bool running_node = true) {
     Base::resize(model, running_node);
-    const std::size_t ndx = model->get_state()->get_ndx();
-    const std::size_t nv = model->get_state()->get_nv();
-    const std::size_t nc_total =
-        model->get_dynamics_constraints() != nullptr
-            ? model->get_dynamics_constraints()->get_nc_total()
-            : 0;
-
-    dx.resize(ndx);
-    projected_noise.resize(ndx);
-    noise_projector.resize(ndx, ndx);
-    dprojected_noise_dx.resize(ndx, ndx);
-    Nc.resize(nv, nv);
-    projected_noise_block_dx.resize(nv, nv);
-    M.resize(nv, nv);
-    Kinv.resize(nv + nc_total, nv + nc_total);
-    dgrav_dq.resize(nv, nv);
-    projector_x.resize(model->get_state()->get_nx());
-    projector_zero.resize(nv);
-    projector_rhs.resize(nv + nc_total);
-    projector_sol.resize(nv + nc_total);
-    projector_force.resize(nc_total);
+    dx.resize(model->get_state()->get_ndx());
     setZero();
   }
 
   virtual void setZero() override {
     Base::setZero();
     dx.setZero();
-    projected_noise.setZero();
-    noise_projector.setZero();
-    dprojected_noise_dx.setZero();
-    Nc.setZero();
-    projected_noise_block_dx.setZero();
-    M.setZero();
-    Kinv.setZero();
-    dgrav_dq.setZero();
-    projector_x.setZero();
-    projector_zero.setZero();
-    projector_rhs.setZero();
-    projector_sol.setZero();
-    projector_force.setZero();
+    dynamics->projection->setZero();
   }
 
   std::shared_ptr<DynamicsDataAbstract> dynamics;
   std::shared_ptr<CostDataSum> costs;
   std::shared_ptr<ConstraintDataManager> constraints;
-  std::shared_ptr<ConstraintDataManager> constraints_terminal;
   VectorXs dx;
-  VectorXs projected_noise;
-  MatrixXs noise_projector;
-  MatrixXs dprojected_noise_dx;
-  MatrixXs Nc;
-  MatrixXs projected_noise_block_dx;
-  MatrixXs M;
-  MatrixXs Kinv;
-  MatrixXs dgrav_dq;
-  pinocchio::DataTpl<Scalar> pinocchioW;
-  std::shared_ptr<ImplicitConstraintDataMultiple> constraintsW;
-  VectorXs projector_x;
-  VectorXs projector_zero;
-  VectorXs projector_rhs;
-  VectorXs projector_sol;
-  VectorXs projector_force;
 };
 
 }  // namespace crocoddyl

@@ -207,10 +207,11 @@ class ActionModelNumDiffTpl : public ActionModelAbstractTpl<_Scalar> {
 
   std::shared_ptr<Base> model_;  //!< Action model being differentiated
   std::shared_ptr<ParameterManager> params_;  //!< Optional parameter manager
-  Scalar e_jac_;   //!< Constant used for computing disturbances in Jacobian
-                   //!< calculation
-  Scalar e_hess_;  //!< Constant used for computing disturbances in Hessian
-                   //!< calculation
+  VectorXs xzero_;  //!< Zero state used to scale finite differences
+  Scalar e_jac_;    //!< Constant used for computing disturbances in Jacobian
+                    //!< calculation
+  Scalar e_hess_;   //!< Constant used for computing disturbances in Hessian
+                    //!< calculation
   bool with_gauss_approx_;  //!< True if we want to use the Gauss approximation
                             //!< for computing the Hessians
 };
@@ -303,14 +304,9 @@ struct ActionDataNumDiffTpl : public ActionDataAbstractTpl<_Scalar> {
     if (running_node) {
       Base::resize(model, true);
     } else {
-      const std::size_t ng_T = model->get_model()->get_ng_T();
-      const std::size_t nh_T = model->get_model()->get_nh_T();
-      this->g.conservativeResize(ng_T);
-      this->Gx.conservativeResize(ng_T, model->get_state()->get_ndx());
-      this->Gp.conservativeResize(ng_T, model->get_np());
-      this->h.conservativeResize(nh_T);
-      this->Hx.conservativeResize(nh_T, model->get_state()->get_ndx());
-      this->Hp.conservativeResize(nh_T, model->get_np());
+      this->resizeConstraints(model->get_model()->get_ng_T(),
+                              model->get_model()->get_nh_T(),
+                              model->get_state()->get_ndx(), model->get_np());
     }
     const std::size_t ndx = model->get_model()->get_state()->get_ndx();
     const std::size_t nu = model->get_model()->get_nu();

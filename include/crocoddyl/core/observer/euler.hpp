@@ -47,7 +47,7 @@ class IntegratedObserverModelEulerTpl
       std::shared_ptr<CostModelSum> costs,
       std::shared_ptr<ConstraintModelManager> constraints = nullptr,
       const Scalar time_step = Scalar(1e-3));
-  virtual ~IntegratedObserverModelEulerTpl() = default;
+  ~IntegratedObserverModelEulerTpl() override = default;
 
   using Base::createData;
 
@@ -122,17 +122,14 @@ struct IntegratedObserverDataEulerTpl
         ddx_du(model->get_state()->get_ndx(), model->get_dynamics()->get_nu()) {
     DataCollectorObserver* const shared =
         dynamic_cast<DataCollectorObserver*>(Base::dynamics->shared);
-    if (shared == nullptr) {
-      throw_pretty(
-          "Invalid argument: dynamics shared collector does not expose "
-          "observer data");
+    if (shared != nullptr) {
+      shared->shareObserverData(this);
     }
-    shared->shareObserverData(this);
     Jfirst.setZero();
     Jsecond.setZero();
     ddx_du.setZero();
   }
-  virtual ~IntegratedObserverDataEulerTpl() = default;
+  ~IntegratedObserverDataEulerTpl() override = default;
 
   virtual void setZero() override {
     Base::setZero();

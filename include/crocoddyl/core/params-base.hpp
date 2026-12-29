@@ -35,6 +35,7 @@ template <typename _Scalar>
 class ParamsAbstractTpl : public ParamsModelBase {
  public:
   EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+  CROCODDYL_BASE_DERIVED_CAST(ParamsModelBase, ParamsAbstractTpl)
 
   typedef _Scalar Scalar;
   typedef MathBaseTpl<Scalar> MathBase;
@@ -50,7 +51,7 @@ class ParamsAbstractTpl : public ParamsModelBase {
    */
   ParamsAbstractTpl(std::shared_ptr<StateAbstract> state,
                     const std::size_t np = 0);
-  virtual ~ParamsAbstractTpl() = default;
+  ~ParamsAbstractTpl() override = default;
 
   /**
    * @brief Update the parameter data with a parameter vector
@@ -120,13 +121,6 @@ class ParamsAbstractTpl : public ParamsModelBase {
    */
   virtual void print(std::ostream& os) const;
 
-  virtual std::shared_ptr<ParamsModelBase> cloneAsDouble() const override;
-  virtual std::shared_ptr<ParamsModelBase> cloneAsFloat() const override;
-#ifdef CROCODDYL_WITH_CODEGEN
-  virtual std::shared_ptr<ParamsModelBase> cloneAsADDouble() const override;
-  virtual std::shared_ptr<ParamsModelBase> cloneAsADFloat() const override;
-#endif
-
   template <class Scalar>
   friend std::ostream& operator<<(std::ostream& os,
                                   const ParamsAbstractTpl<Scalar>& model);
@@ -167,7 +161,7 @@ class ActionModelParamsAbstractTpl : public ParamsAbstractTpl<_Scalar> {
    */
   ActionModelParamsAbstractTpl(std::shared_ptr<StateAbstract> state,
                                const std::size_t np = 0);
-  virtual ~ActionModelParamsAbstractTpl() = default;
+  ~ActionModelParamsAbstractTpl() override = default;
 
   /**
    * @brief Compute action sensitivity with respect to parameters
@@ -236,7 +230,7 @@ class DynamicsParamsAbstractTpl : public ParamsAbstractTpl<_Scalar> {
    */
   DynamicsParamsAbstractTpl(std::shared_ptr<StateAbstract> state,
                             const std::size_t np = 0);
-  virtual ~DynamicsParamsAbstractTpl() = default;
+  ~DynamicsParamsAbstractTpl() override = default;
 
   /**
    * @brief Compute the joint-torque regressor with respect to parameters

@@ -15,6 +15,7 @@
 #include "crocoddyl/core/controls/poly-zero.hpp"
 #include "crocoddyl/core/costs/cost-sum.hpp"
 #include "crocoddyl/core/integ-action-base.hpp"
+#include "crocoddyl/core/params/parameter-manager.hpp"
 
 namespace crocoddyl {
 
@@ -100,6 +101,19 @@ IntegratedActionModelAbstractTpl<Scalar>::IntegratedActionModelAbstractTpl(
 }
 
 template <typename Scalar>
+IntegratedActionModelAbstractTpl<Scalar>::IntegratedActionModelAbstractTpl()
+    : differential_(nullptr),
+      dynamics_(nullptr),
+      costs_(nullptr),
+      constraints_(nullptr),
+      control_(nullptr),
+      params_(nullptr),
+      integrator_time_(std::make_shared<IntegratorTime>(Scalar(0.), false)),
+      time_step_(0.),
+      time_step2_(0.),
+      with_cost_residual_(false) {}
+
+template <typename Scalar>
 void IntegratedActionModelAbstractTpl<Scalar>::init() {
   if (integrator_time_ == nullptr) {
     throw_pretty("Invalid argument: integrator_time is null");
@@ -172,10 +186,11 @@ void IntegratedActionModelAbstractTpl<Scalar>::init() {
     }
   }
 
-  Base::set_u_lb(
-      VectorXs::Constant(nu_, -std::numeric_limits<Scalar>::infinity()));
-  Base::set_u_ub(
-      VectorXs::Constant(nu_, std::numeric_limits<Scalar>::infinity()));
+  VectorXs u_lb(nu_), u_ub(nu_);
+  control_->convertBounds(dynamics_->get_u_lb(), dynamics_->get_u_ub(), u_lb,
+                          u_ub);
+  Base::set_u_lb(u_lb);
+  Base::set_u_ub(u_ub);
 
   const std::size_t ng_c = constraints_ != nullptr ? constraints_->get_ng() : 0;
   g_lb_live_.resize(dynamics_->get_ng() + ng_c);
@@ -303,6 +318,80 @@ template <typename Scalar>
 const std::shared_ptr<ParameterManagerTpl<Scalar> >&
 IntegratedActionModelAbstractTpl<Scalar>::get_params() const {
   return params_;
+}
+
+template <typename Scalar>
+template <typename NewScalar>
+void IntegratedActionModelAbstractTpl<Scalar>::castParametersTo(
+    IntegratedActionModelAbstractTpl<NewScalar>& target) const {
+  if (params_ == nullptr) {
+    return;
+  }
+
+  typedef ParameterManagerTpl<NewScalar> ParameterManagerNew;
+  typedef ActionModelParamsAbstractTpl<NewScalar> ActionParamsNew;
+  typedef DynamicsParamsAbstractTpl<NewScalar> DynamicsParamsNew;
+  typedef IntegratorTimeoptParamsTpl<Scalar> TimeParams;
+  typedef IntegratorTimeoptParamsTpl<NewScalar> TimeParamsNew;
+
+  const auto& state = target.get_state();
+  const auto& dynamics_params = target.get_dynamics()->get_params();
+  const auto& time = target.get_integrator_time();
+  const auto casted_params = std::make_shared<ParameterManagerNew>(state);
+  for (const auto& entry : params_->get_action_params()) {
+    const auto& item = entry.second;
+    const auto time_param =
+        std::dynamic_pointer_cast<TimeParams>(item->get_param());
+    std::shared_ptr<ActionParamsNew> casted_param;
+    if (time_param != nullptr &&
+        time_param->get_integrator_time() == integrator_time_) {
+      const auto casted_time_param =
+          std::make_shared<TimeParamsNew>(state, time);
+      casted_time_param->set_lb(
+          time_param->get_lb().template cast<NewScalar>());
+      casted_time_param->set_ub(
+          time_param->get_ub().template cast<NewScalar>());
+      casted_param = casted_time_param;
+    } else {
+      casted_param = std::dynamic_pointer_cast<ActionParamsNew>(
+          item->get_param()->template cast<NewScalar>());
+    }
+    if (casted_param == nullptr) {
+      throw_pretty("Invalid call: parameter '"
+                   << entry.first
+                   << "' is not an action parameter after casting");
+    }
+    casted_params->addParam(entry.first, casted_param, item->get_active());
+  }
+  for (const auto& entry : params_->get_dynamics_params()) {
+    const auto& item = entry.second;
+    std::shared_ptr<DynamicsParamsNew> casted_param;
+    if (dynamics_params != nullptr) {
+      const auto& items = dynamics_params->get_dynamics_params();
+      const auto found = items.find(entry.first);
+      if (found == items.end()) {
+        throw_pretty("Invalid call: dynamics parameter '"
+                     << entry.first << "' is missing after casting");
+      }
+      casted_param = std::dynamic_pointer_cast<DynamicsParamsNew>(
+          found->second->get_param());
+    } else {
+      casted_param = std::dynamic_pointer_cast<DynamicsParamsNew>(
+          item->get_param()->template cast<NewScalar>());
+    }
+    if (casted_param == nullptr) {
+      throw_pretty("Invalid call: parameter '"
+                   << entry.first
+                   << "' is not a dynamics parameter after casting");
+    }
+    casted_params->addParam(entry.first, casted_param, item->get_active());
+  }
+
+  target.set_params(target.createData(casted_params->createData()),
+                    casted_params);
+  // Attaching the parameters initializes them to their default values.
+  time->set_time_step(
+      scalar_cast<NewScalar>(integrator_time_->get_time_step()));
 }
 
 template <typename Scalar>

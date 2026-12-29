@@ -91,14 +91,9 @@ class ResidualModelInertialParametersTpl
   ResidualModelInertialParametersTpl(
       std::shared_ptr<typename Base::StateAbstract> state,
       const VectorXs& psi_ref, const std::size_t nu, const std::size_t np,
-      const std::string& param_name)
-      : Base(state, static_cast<std::size_t>(psi_ref.size()), nu,
-             /*q_dependent=*/false, /*v_dependent=*/false,
-             /*u_dependent=*/false, np),
-        psi_ref_(psi_ref),
-        param_name_(param_name) {}
+      const std::string& param_name);
 
-  virtual ~ResidualModelInertialParametersTpl() = default;
+  ~ResidualModelInertialParametersTpl() override = default;
 
   /**
    * @brief Compute \f$\mathbf{r} = \boldsymbol{\psi} - \boldsymbol{\psi}^*\f$
@@ -126,6 +121,8 @@ class ResidualModelInertialParametersTpl
    * Sets \f$\mathbf{R_p}\f$ to the block-diagonal matrix of per-body
    * parametrization Jacobians
    * \f$\partial\boldsymbol{\psi}_i/\partial\mathbf{p}_i\f$.
+   * Run `calc()` on the same data after resizing the manager's active layout
+   * so it refreshes the cached offset.
    *
    * @param[in] data  Residual data
    * @param[in] x     State point (unused)
@@ -188,8 +185,8 @@ class ResidualModelInertialParametersTpl
 /**
  * @brief Data for ResidualModelInertialParametersTpl
  *
- * The data retains the current D075 active offset of the named parameter. The
- * shared collector remains non-owning through ResidualDataAbstractTpl.
+ * The data retains the active offset of the named parameter from `calc()`.
+ * The shared collector is non-owning through ResidualDataAbstractTpl.
  */
 template <typename _Scalar>
 struct ResidualDataInertialParametersTpl
@@ -204,9 +201,9 @@ struct ResidualDataInertialParametersTpl
       Model<Scalar>* const model, DataCollectorAbstractTpl<Scalar>* const data)
       : Base(model, data), np_offset(0) {}
 
-  virtual ~ResidualDataInertialParametersTpl() = default;
+  ~ResidualDataInertialParametersTpl() override = default;
 
-  std::size_t np_offset;  //!< D075 active offset in the global parameter vector
+  std::size_t np_offset;  //!< Starting column of the named parameter in Rp
 };
 
 }  // namespace crocoddyl

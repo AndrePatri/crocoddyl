@@ -80,7 +80,7 @@ class DynamicsModelImpulseForwardTpl
       std::shared_ptr<ImplicitConstraintModelMultiple> constraints,
       const std::size_t np = 0, const Scalar r_coeff = Scalar(0.),
       const Scalar JMinvJt_damping = Scalar(0.));
-  virtual ~DynamicsModelImpulseForwardTpl() = default;
+  ~DynamicsModelImpulseForwardTpl() override = default;
 
   using Base::calc;
   using Base::calcDiff;
@@ -109,7 +109,6 @@ class DynamicsModelImpulseForwardTpl
    *
    * @param[in] data  Impulse forward dynamics data
    * @param[in] x     State \f$\mathbf{x} = [\mathbf{q}, \mathbf{v}]\f$
-   * @param[in] u     Unused (nu = 0)
    */
   virtual void calcDiff_xu(const std::shared_ptr<DynamicsDataAbstract>& data,
                            const Eigen::Ref<const VectorXs>& x) override;
@@ -153,7 +152,7 @@ class DynamicsModelImpulseForwardTpl
       const;
 
   /** @brief Return the shared parameter manager, or null when unset */
-  const std::shared_ptr<ParameterManager>& get_params() const;
+  const std::shared_ptr<ParameterManager>& get_params() const override;
 
   /** @brief Return the Pinocchio model owned by the state */
   pinocchio::ModelTpl<Scalar>& get_pinocchio() const;
@@ -344,7 +343,7 @@ struct DynamicsDataImpulseForwardTpl : public DynamicsDataAbstractTpl<_Scalar> {
             *other.parameter_regressor, &multibody)) {
     Base::shared = &multibody;
   }
-  virtual ~DynamicsDataImpulseForwardTpl() = default;
+  ~DynamicsDataImpulseForwardTpl() override = default;
 
   /** @brief Resize parameter-dependent storage after set_params() */
   template <template <typename Scalar> class Model>

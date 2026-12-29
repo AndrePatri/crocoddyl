@@ -11,16 +11,11 @@
 #define BOOST_TEST_ALTERNATIVE_INIT_API
 
 #include <cmath>
-#include <pinocchio/algorithm/model.hpp>
-#include <pinocchio/container/aligned-vector.hpp>
 #include <pinocchio/multibody/sample-models.hpp>
-#include <pinocchio/parsers/srdf.hpp>
-#include <pinocchio/parsers/urdf.hpp>
 #include <type_traits>
 
+#include "codegen-multibody.hpp"
 #include "crocoddyl/core/actions/lqr.hpp"
-#include "crocoddyl/core/activations/quadratic-barrier.hpp"
-#include "crocoddyl/core/activations/weighted-quadratic-barrier.hpp"
 #include "crocoddyl/core/codegen/action.hpp"
 #include "crocoddyl/core/codegen/observer.hpp"
 #include "crocoddyl/core/constraints/constraint-manager.hpp"
@@ -38,48 +33,22 @@
 #include "crocoddyl/core/params/parameter-manager.hpp"
 #include "crocoddyl/core/residuals/control.hpp"
 #include "crocoddyl/core/residuals/parameters.hpp"
-#include "crocoddyl/core/utils/callbacks.hpp"
-#include "crocoddyl/multibody/actuations/floating-base.hpp"
 #include "crocoddyl/multibody/actuations/joint-friction.hpp"
 #include "crocoddyl/multibody/actuations/multibody.hpp"
 #include "crocoddyl/multibody/dynamics/constrained-forward.hpp"
 #include "crocoddyl/multibody/dynamics/impulse-forward.hpp"
-#include "crocoddyl/multibody/implicit-constraints/contact.hpp"
+#include "crocoddyl/multibody/implicit-constraints/bilateral-contact.hpp"
 #include "crocoddyl/multibody/implicit-constraints/multiple-implicit-constraints.hpp"
 #include "crocoddyl/multibody/params/actuation.hpp"
 #include "crocoddyl/multibody/params/inertial.hpp"
 #include "crocoddyl/multibody/params/log-cholesky.hpp"
-#include "crocoddyl/multibody/residuals/centroidal-momentum.hpp"
-#include "crocoddyl/multibody/residuals/com-position.hpp"
-#include "crocoddyl/multibody/residuals/contact-force.hpp"
-#include "crocoddyl/multibody/residuals/frame-placement.hpp"
-#include "crocoddyl/multibody/residuals/frame-rotation.hpp"
-#include "crocoddyl/multibody/residuals/frame-translation.hpp"
-#include "crocoddyl/multibody/residuals/frame-velocity.hpp"
 #include "crocoddyl/multibody/residuals/potential-energy.hpp"
 #include "crocoddyl/multibody/residuals/power.hpp"
 #include "crocoddyl/multibody/residuals/state.hpp"
 #include "crocoddyl/multibody/states/multibody.hpp"
-#include "factory/solver.hpp"
-#include "unittest_common.hpp"
 
 using namespace boost::unit_test;
 using namespace crocoddyl::unittest;
-
-template <typename MatrixLike>
-void check_codegen_matrix_approx(const MatrixLike& lhs, const MatrixLike& rhs,
-                                 const typename MatrixLike::Scalar tol,
-                                 const std::string& name) {
-  BOOST_REQUIRE_EQUAL(lhs.rows(), rhs.rows());
-  BOOST_REQUIRE_EQUAL(lhs.cols(), rhs.cols());
-  if (lhs.size() == 0) {
-    BOOST_TEST_MESSAGE(name << " empty block");
-    return;
-  }
-  const typename MatrixLike::Scalar max_err = (lhs - rhs).cwiseAbs().maxCoeff();
-  BOOST_TEST_MESSAGE(name << " max abs err = " << max_err);
-  BOOST_CHECK(lhs.isApprox(rhs, tol));
-}
 
 template <typename MatrixLike>
 void check_codegen_matrix_abs_approx(const MatrixLike& lhs,
@@ -140,556 +109,6 @@ assemble_terminal_cost_hessian(
   H.block(ndx, 0, np, ndx) = data->Lpx;
   H.block(0, ndx, ndx, np) = data->Lpx.transpose();
   return H;
-}
-
-template <typename ModelTpl, typename Scalar>
-Scalar evaluate_running_cost_tangent(
-    const std::shared_ptr<ModelTpl>& model,
-    const std::shared_ptr<crocoddyl::ActionDataAbstractTpl<Scalar>>& data,
-    const Eigen::Ref<const typename crocoddyl::MathBaseTpl<Scalar>::VectorXs>&
-        x,
-    const Eigen::Ref<const typename crocoddyl::MathBaseTpl<Scalar>::VectorXs>&
-        u,
-    const Eigen::Ref<const typename crocoddyl::MathBaseTpl<Scalar>::VectorXs>&
-        p,
-    const Eigen::Ref<const typename crocoddyl::MathBaseTpl<Scalar>::VectorXs>&
-        z) {
-  typedef typename crocoddyl::MathBaseTpl<Scalar>::VectorXs VectorXs;
-  const std::size_t ndx = model->get_state()->get_ndx();
-  const std::size_t nu = model->get_nu();
-  const std::size_t np = model->get_np();
-  VectorXs x_eval(model->get_state()->get_nx());
-  VectorXs u_eval(nu);
-  model->get_state()->integrate(x, z.head(ndx), x_eval);
-  u_eval = u + z.segment(ndx, nu);
-  if (np != 0u) {
-    const VectorXs p_eval = p + z.tail(np);
-    model->update_p(data, p_eval);
-  }
-  model->calc(data, x_eval, u_eval);
-  return data->cost;
-}
-
-template <typename ModelTpl, typename Scalar>
-Scalar evaluate_terminal_cost_tangent(
-    const std::shared_ptr<ModelTpl>& model,
-    const std::shared_ptr<crocoddyl::ActionDataAbstractTpl<Scalar>>& data,
-    const Eigen::Ref<const typename crocoddyl::MathBaseTpl<Scalar>::VectorXs>&
-        x,
-    const Eigen::Ref<const typename crocoddyl::MathBaseTpl<Scalar>::VectorXs>&
-        p,
-    const Eigen::Ref<const typename crocoddyl::MathBaseTpl<Scalar>::VectorXs>&
-        z) {
-  typedef typename crocoddyl::MathBaseTpl<Scalar>::VectorXs VectorXs;
-  const std::size_t ndx = model->get_state()->get_ndx();
-  const std::size_t np = model->get_np();
-  VectorXs x_eval(model->get_state()->get_nx());
-  model->get_state()->integrate(x, z.head(ndx), x_eval);
-  if (np != 0u) {
-    const VectorXs p_eval = p + z.tail(np);
-    model->update_p(data, p_eval);
-  }
-  model->calc(data, x_eval);
-  return data->cost;
-}
-
-template <typename ModelTpl, typename Scalar>
-typename crocoddyl::MathBaseTpl<Scalar>::VectorXs
-finite_difference_running_cost_gradient(
-    const std::shared_ptr<ModelTpl>& model,
-    const std::shared_ptr<crocoddyl::ActionDataAbstractTpl<Scalar>>& data,
-    const Eigen::Ref<const typename crocoddyl::MathBaseTpl<Scalar>::VectorXs>&
-        x,
-    const Eigen::Ref<const typename crocoddyl::MathBaseTpl<Scalar>::VectorXs>&
-        u,
-    const Eigen::Ref<const typename crocoddyl::MathBaseTpl<Scalar>::VectorXs>&
-        p,
-    const Scalar h) {
-  typedef typename crocoddyl::MathBaseTpl<Scalar>::VectorXs VectorXs;
-  const std::size_t n =
-      model->get_state()->get_ndx() + model->get_nu() + model->get_np();
-  VectorXs grad = VectorXs::Zero(n);
-  VectorXs z = VectorXs::Zero(n);
-  for (std::size_t i = 0; i < n; ++i) {
-    z.setZero();
-    z[i] = h;
-    const Scalar fp = evaluate_running_cost_tangent(model, data, x, u, p, z);
-    z[i] = -h;
-    const Scalar fm = evaluate_running_cost_tangent(model, data, x, u, p, z);
-    grad[i] = (fp - fm) / (Scalar(2.) * h);
-  }
-  if (model->get_np() != 0u) {
-    model->update_p(data, p);
-  }
-  return grad;
-}
-
-template <typename ModelTpl, typename Scalar>
-typename crocoddyl::MathBaseTpl<Scalar>::VectorXs
-finite_difference_terminal_cost_gradient(
-    const std::shared_ptr<ModelTpl>& model,
-    const std::shared_ptr<crocoddyl::ActionDataAbstractTpl<Scalar>>& data,
-    const Eigen::Ref<const typename crocoddyl::MathBaseTpl<Scalar>::VectorXs>&
-        x,
-    const Eigen::Ref<const typename crocoddyl::MathBaseTpl<Scalar>::VectorXs>&
-        p,
-    const Scalar h) {
-  typedef typename crocoddyl::MathBaseTpl<Scalar>::VectorXs VectorXs;
-  const std::size_t n = model->get_state()->get_ndx() + model->get_np();
-  VectorXs grad = VectorXs::Zero(n);
-  VectorXs z = VectorXs::Zero(n);
-  for (std::size_t i = 0; i < n; ++i) {
-    z.setZero();
-    z[i] = h;
-    const Scalar fp = evaluate_terminal_cost_tangent(model, data, x, p, z);
-    z[i] = -h;
-    const Scalar fm = evaluate_terminal_cost_tangent(model, data, x, p, z);
-    grad[i] = (fp - fm) / (Scalar(2.) * h);
-  }
-  if (model->get_np() != 0u) {
-    model->update_p(data, p);
-  }
-  return grad;
-}
-
-template <typename ModelTpl, typename Scalar>
-typename crocoddyl::MathBaseTpl<Scalar>::MatrixXs
-finite_difference_running_cost_hessian(
-    const std::shared_ptr<ModelTpl>& model,
-    const std::shared_ptr<crocoddyl::ActionDataAbstractTpl<Scalar>>& data,
-    const Eigen::Ref<const typename crocoddyl::MathBaseTpl<Scalar>::VectorXs>&
-        x,
-    const Eigen::Ref<const typename crocoddyl::MathBaseTpl<Scalar>::VectorXs>&
-        u,
-    const Eigen::Ref<const typename crocoddyl::MathBaseTpl<Scalar>::VectorXs>&
-        p,
-    const Scalar h) {
-  typedef typename crocoddyl::MathBaseTpl<Scalar>::VectorXs VectorXs;
-  typedef typename crocoddyl::MathBaseTpl<Scalar>::MatrixXs MatrixXs;
-  const std::size_t n =
-      model->get_state()->get_ndx() + model->get_nu() + model->get_np();
-  MatrixXs H = MatrixXs::Zero(n, n);
-  VectorXs zi = VectorXs::Zero(n);
-  VectorXs zj = VectorXs::Zero(n);
-  const Scalar f0 = evaluate_running_cost_tangent(model, data, x, u, p, zi);
-  for (std::size_t i = 0; i < n; ++i) {
-    zi.setZero();
-    zi[i] = h;
-    const Scalar fp = evaluate_running_cost_tangent(model, data, x, u, p, zi);
-    zi[i] = -h;
-    const Scalar fm = evaluate_running_cost_tangent(model, data, x, u, p, zi);
-    H(i, i) = (fp - Scalar(2.) * f0 + fm) / (h * h);
-    for (std::size_t j = i + 1; j < n; ++j) {
-      zi.setZero();
-      zj.setZero();
-      zi[i] = h;
-      zj[j] = h;
-      VectorXs zsum = zi + zj;
-      const Scalar fpp =
-          evaluate_running_cost_tangent(model, data, x, u, p, zsum);
-      zj[j] = -h;
-      zsum = zi + zj;
-      const Scalar fpm =
-          evaluate_running_cost_tangent(model, data, x, u, p, zsum);
-      zi[i] = -h;
-      zj[j] = h;
-      zsum = zi + zj;
-      const Scalar fmp =
-          evaluate_running_cost_tangent(model, data, x, u, p, zsum);
-      zj[j] = -h;
-      zsum = zi + zj;
-      const Scalar fmm =
-          evaluate_running_cost_tangent(model, data, x, u, p, zsum);
-      H(i, j) = (fpp - fpm - fmp + fmm) / (Scalar(4.) * h * h);
-      H(j, i) = H(i, j);
-    }
-  }
-  if (model->get_np() != 0u) {
-    model->update_p(data, p);
-  }
-  return H;
-}
-
-template <typename ModelTpl, typename Scalar>
-typename crocoddyl::MathBaseTpl<Scalar>::MatrixXs
-finite_difference_terminal_cost_hessian(
-    const std::shared_ptr<ModelTpl>& model,
-    const std::shared_ptr<crocoddyl::ActionDataAbstractTpl<Scalar>>& data,
-    const Eigen::Ref<const typename crocoddyl::MathBaseTpl<Scalar>::VectorXs>&
-        x,
-    const Eigen::Ref<const typename crocoddyl::MathBaseTpl<Scalar>::VectorXs>&
-        p,
-    const Scalar h) {
-  typedef typename crocoddyl::MathBaseTpl<Scalar>::VectorXs VectorXs;
-  typedef typename crocoddyl::MathBaseTpl<Scalar>::MatrixXs MatrixXs;
-  const std::size_t n = model->get_state()->get_ndx() + model->get_np();
-  MatrixXs H = MatrixXs::Zero(n, n);
-  VectorXs zi = VectorXs::Zero(n);
-  VectorXs zj = VectorXs::Zero(n);
-  const Scalar f0 = evaluate_terminal_cost_tangent(model, data, x, p, zi);
-  for (std::size_t i = 0; i < n; ++i) {
-    zi.setZero();
-    zi[i] = h;
-    const Scalar fp = evaluate_terminal_cost_tangent(model, data, x, p, zi);
-    zi[i] = -h;
-    const Scalar fm = evaluate_terminal_cost_tangent(model, data, x, p, zi);
-    H(i, i) = (fp - Scalar(2.) * f0 + fm) / (h * h);
-    for (std::size_t j = i + 1; j < n; ++j) {
-      zi.setZero();
-      zj.setZero();
-      zi[i] = h;
-      zj[j] = h;
-      VectorXs zsum = zi + zj;
-      const Scalar fpp =
-          evaluate_terminal_cost_tangent(model, data, x, p, zsum);
-      zj[j] = -h;
-      zsum = zi + zj;
-      const Scalar fpm =
-          evaluate_terminal_cost_tangent(model, data, x, p, zsum);
-      zi[i] = -h;
-      zj[j] = h;
-      zsum = zi + zj;
-      const Scalar fmp =
-          evaluate_terminal_cost_tangent(model, data, x, p, zsum);
-      zj[j] = -h;
-      zsum = zi + zj;
-      const Scalar fmm =
-          evaluate_terminal_cost_tangent(model, data, x, p, zsum);
-      H(i, j) = (fpp - fpm - fmp + fmm) / (Scalar(4.) * h * h);
-      H(j, i) = H(i, j);
-    }
-  }
-  if (model->get_np() != 0u) {
-    model->update_p(data, p);
-  }
-  return H;
-}
-
-/// \brief Changing the environment variables in a autodiff model. This function
-/// needs to be passed to the ActionModelCodeGen in order to make the calc and
-/// calcdiff be dependent on
-///        some parameter of the action model (like a cost reference). Inside
-///        the function definition, set the env_vector where you want it to be
-///        defined inside ad_model.
-/// \param[in,out] ad_model    the ActionModelCodeGen that needs to be recorded
-/// \param[in]     env_vector  the environment vector which would be set in
-/// ad_model.
-template <typename Scalar>
-void change_env(
-    std::shared_ptr<crocoddyl::ActionModelAbstractTpl<Scalar>> ad_model,
-    const Eigen::Ref<const typename crocoddyl::MathBaseTpl<Scalar>::VectorXs>&
-        env_vector) {
-  typedef typename crocoddyl::ResidualModelFrameTranslationTpl<Scalar>
-      ResidualModelFrameTranslation;
-  typedef typename crocoddyl::DynamicsModelConstrainedForwardTpl<Scalar>
-      DynamicsModelConstrainedForward;
-
-  crocoddyl::IntegratedActionModelEulerTpl<Scalar>* m =
-      static_cast<crocoddyl::IntegratedActionModelEulerTpl<Scalar>*>(
-          ad_model.get());
-  DynamicsModelConstrainedForward* md =
-      static_cast<DynamicsModelConstrainedForward*>(m->get_dynamics().get());
-  std::shared_ptr<ResidualModelFrameTranslation> residual =
-      std::static_pointer_cast<ResidualModelFrameTranslation>(
-          m->get_costs()
-              ->get_costs()
-              .find("gripperTrans")
-              ->second->cost->get_residual());
-  residual->set_id(md->get_pinocchio().getFrameId("gripper_left_joint"));
-  residual->set_reference(env_vector);
-}
-
-template <typename Scalar>
-const std::shared_ptr<crocoddyl::ActionModelAbstractTpl<Scalar>>
-build_arm_action_model() {
-  typedef typename crocoddyl::MathBaseTpl<Scalar>::VectorXs VectorXs;
-  typedef typename crocoddyl::MathBaseTpl<Scalar>::Vector3s Vector3s;
-  typedef typename crocoddyl::MathBaseTpl<Scalar>::Matrix3s Matrix3s;
-  typedef typename crocoddyl::CostModelAbstractTpl<Scalar> CostModelAbstract;
-  typedef typename crocoddyl::CostModelResidualTpl<Scalar> CostModelResidual;
-  typedef typename crocoddyl::ResidualModelFramePlacementTpl<Scalar>
-      ResidualModelFramePlacement;
-  typedef typename crocoddyl::ResidualModelFrameTranslationTpl<Scalar>
-      ResidualModelFrameTranslation;
-  typedef typename crocoddyl::ResidualModelFrameRotationTpl<Scalar>
-      ResidualModelFrameRotation;
-  typedef typename crocoddyl::ResidualModelFrameVelocityTpl<Scalar>
-      ResidualModelFrameVelocity;
-  typedef typename crocoddyl::ResidualModelStateTpl<Scalar> ResidualModelState;
-  typedef typename crocoddyl::ResidualModelControlTpl<Scalar>
-      ResidualModelControl;
-  typedef typename crocoddyl::CostModelSumTpl<Scalar> CostModelSum;
-  typedef typename crocoddyl::ActionModelAbstractTpl<Scalar>
-      ActionModelAbstract;
-  typedef typename crocoddyl::ActuationModelMultibodyTpl<Scalar>
-      ActuationModelMultibody;
-  typedef typename crocoddyl::ConstraintModelManagerTpl<Scalar>
-      ConstraintModelManager;
-  typedef typename crocoddyl::DynamicsModelConstrainedForwardTpl<Scalar>
-      DynamicsModelConstrainedForward;
-  typedef typename crocoddyl::ImplicitConstraintModelMultipleTpl<Scalar>
-      ImplicitConstraintModelMultiple;
-  typedef typename crocoddyl::IntegratedActionModelEulerTpl<Scalar>
-      IntegratedActionModelEuler;
-  typedef typename crocoddyl::IntegratorTimeTpl<Scalar> IntegratorTime;
-
-  typedef typename crocoddyl::ActivationBoundsTpl<Scalar> ActivationBounds;
-  typedef typename crocoddyl::ActivationModelQuadraticBarrierTpl<Scalar>
-      ActivationModelQuadraticBarrier;
-  typedef typename crocoddyl::ActivationModelWeightedQuadraticBarrierTpl<Scalar>
-      ActivationModelWeightedQuadraticBarrier;
-
-  // because urdf is not supported with all scalar types.
-  pinocchio::ModelTpl<double> modeld;
-  pinocchio::urdf::buildModel(EXAMPLE_ROBOT_DATA_MODEL_DIR
-                              "/talos_data/robots/talos_left_arm.urdf",
-                              modeld);
-  pinocchio::srdf::loadReferenceConfigurations(
-      modeld, EXAMPLE_ROBOT_DATA_MODEL_DIR "/talos_data/srdf/talos.srdf",
-      false);
-
-  pinocchio::ModelTpl<Scalar> model_full(modeld.cast<Scalar>()), model;
-  std::vector<pinocchio::JointIndex> locked_joints{5, 6, 7};
-  pinocchio::buildReducedModel(model_full, locked_joints,
-                               VectorXs::Zero(model_full.nq), model);
-
-  std::shared_ptr<crocoddyl::StateMultibodyTpl<Scalar>> state =
-      std::make_shared<crocoddyl::StateMultibodyTpl<Scalar>>(
-          std::make_shared<pinocchio::ModelTpl<Scalar>>(model));
-
-  std::shared_ptr<CostModelAbstract> goalTrackingCost =
-      std::make_shared<CostModelResidual>(
-          state, std::make_shared<ResidualModelFramePlacement>(
-                     state, model.getFrameId("gripper_left_joint"),
-                     pinocchio::SE3Tpl<Scalar>(
-                         Matrix3s::Identity(),
-                         Vector3s(Scalar(0), Scalar(0), Scalar(.4)))));
-  std::shared_ptr<CostModelAbstract> goalTranslationCost =
-      std::make_shared<CostModelResidual>(
-          state, std::make_shared<ResidualModelFrameTranslation>(
-                     state, model.getFrameId("gripper_left_joint"),
-                     Vector3s(Scalar(0), Scalar(0), Scalar(.4))));
-  std::shared_ptr<CostModelAbstract> goalRotationCost =
-      std::make_shared<CostModelResidual>(
-          state, std::make_shared<ResidualModelFrameRotation>(
-                     state, model.getFrameId("gripper_left_joint"),
-                     Matrix3s::Identity()));
-  std::shared_ptr<CostModelAbstract> goalVelocityCost =
-      std::make_shared<CostModelResidual>(
-          state, std::make_shared<ResidualModelFrameVelocity>(
-                     state, model.getFrameId("gripper_left_joint"),
-                     pinocchio::MotionTpl<Scalar>(
-                         Vector3s(Scalar(0), Scalar(0), Scalar(.4)),
-                         Vector3s(Scalar(0), Scalar(0), Scalar(.4))),
-                     pinocchio::ReferenceFrame::LOCAL));
-  std::shared_ptr<CostModelAbstract> xRegCost =
-      std::make_shared<CostModelResidual>(
-          state, std::make_shared<ResidualModelState>(state));
-  std::shared_ptr<CostModelAbstract> uRegCost =
-      std::make_shared<CostModelResidual>(
-          state, std::make_shared<ResidualModelControl>(state));
-
-  // Create a cost model per the running and terminal action model.
-  std::shared_ptr<CostModelSum> runningCostModel =
-      std::make_shared<CostModelSum>(state);
-
-  VectorXs lowlim = (model.lowerPositionLimit);
-  VectorXs uplim = (model.upperPositionLimit);
-  VectorXs xlb(model.nq + model.nv), xub(model.nq + model.nv);
-  xlb << lowlim, -VectorXs::Ones(model.nv);
-  xub << uplim, VectorXs::Ones(model.nv);
-
-  // xlb.tail(model.nv) *= Scalar(-1) * std::numeric_limits<Scalar>::max();
-  // xub.tail(model.nv) *= std::numeric_limits<Scalar>::max();
-
-  VectorXs xweights(model.nv + model.nv);
-  xweights.head(model.nv).fill(Scalar(10.));
-  xweights.tail(model.nv).fill(Scalar(100.));
-
-  ActivationBounds bounds(xlb, xub);
-  std::shared_ptr<ActivationModelQuadraticBarrier> activation_bounded =
-      std::make_shared<ActivationModelQuadraticBarrier>(bounds);
-  std::shared_ptr<ActivationModelWeightedQuadraticBarrier>
-      weighted_activation_bounded =
-          std::make_shared<ActivationModelWeightedQuadraticBarrier>(bounds,
-                                                                    xweights);
-
-  std::shared_ptr<CostModelAbstract> jointLimitCost =
-      std::make_shared<CostModelResidual>(
-          state, activation_bounded,
-          std::make_shared<ResidualModelState>(state));
-
-  std::shared_ptr<CostModelAbstract> jointLimitCost2 =
-      std::make_shared<CostModelResidual>(
-          state, weighted_activation_bounded,
-          std::make_shared<ResidualModelState>(state));
-
-  // Then let's added the running and terminal cost functions
-  runningCostModel->addCost("gripperPose", goalTrackingCost, Scalar(1));
-  runningCostModel->addCost("gripperTrans", goalTranslationCost, Scalar(1));
-  runningCostModel->addCost("gripperRot", goalRotationCost, Scalar(1));
-  runningCostModel->addCost("gripperVel", goalVelocityCost, Scalar(1));
-  runningCostModel->addCost("jointLim", jointLimitCost, Scalar(1e3));
-  runningCostModel->addCost("jointLim2", jointLimitCost2, Scalar(1e3));
-  runningCostModel->addCost("xReg", xRegCost, Scalar(1e-4));
-  runningCostModel->addCost("uReg", uRegCost, Scalar(1e-4));
-
-  // We define an actuation model
-  std::shared_ptr<ActuationModelMultibody> actuation =
-      std::make_shared<ActuationModelMultibody>(state);
-
-  std::shared_ptr<ImplicitConstraintModelMultiple> constraints_dynamics =
-      std::make_shared<ImplicitConstraintModelMultiple>(state,
-                                                        actuation->get_nu());
-  std::shared_ptr<DynamicsModelConstrainedForward> runningDynamics =
-      std::make_shared<DynamicsModelConstrainedForward>(state, actuation,
-                                                        constraints_dynamics);
-  std::shared_ptr<ActionModelAbstract> runningModel =
-      std::make_shared<IntegratedActionModelEuler>(
-          runningDynamics, runningCostModel,
-          std::shared_ptr<ConstraintModelManager>(),
-          std::shared_ptr<
-              crocoddyl::ControlParametrizationModelAbstractTpl<Scalar>>(),
-          std::make_shared<IntegratorTime>(Scalar(1e-3)));
-  return runningModel;
-}
-
-template <typename Scalar>
-const std::shared_ptr<crocoddyl::ActionModelAbstractTpl<Scalar>>
-build_bipedal_action_model() {
-  typedef typename crocoddyl::MathBaseTpl<Scalar>::Vector2s Vector2s;
-  typedef typename crocoddyl::MathBaseTpl<Scalar>::Vector3s Vector3s;
-  typedef typename crocoddyl::MathBaseTpl<Scalar>::Vector6s Vector6s;
-  typedef typename crocoddyl::MathBaseTpl<Scalar>::Matrix3s Matrix3s;
-  typedef typename crocoddyl::CostModelAbstractTpl<Scalar> CostModelAbstract;
-  typedef typename crocoddyl::CostModelResidualTpl<Scalar> CostModelResidual;
-  typedef typename crocoddyl::ResidualModelFramePlacementTpl<Scalar>
-      ResidualModelFramePlacement;
-  typedef typename crocoddyl::ResidualModelStateTpl<Scalar> ResidualModelState;
-  typedef typename crocoddyl::ResidualModelControlTpl<Scalar>
-      ResidualModelControl;
-  typedef typename crocoddyl::ResidualModelCoMPositionTpl<Scalar>
-      ResidualModelCoMPosition;
-  typedef typename crocoddyl::ResidualModelContactForceTpl<Scalar>
-      ResidualModelContactForce;
-  typedef typename crocoddyl::ResidualModelCentroidalMomentumTpl<Scalar>
-      ResidualModelCentroidalMomentum;
-  typedef typename crocoddyl::ContactModelTpl<Scalar> ContactModel;
-  typedef typename crocoddyl::ConstraintModelManagerTpl<Scalar>
-      ConstraintModelManager;
-  typedef typename crocoddyl::CostModelSumTpl<Scalar> CostModelSum;
-  typedef typename crocoddyl::DynamicsModelConstrainedForwardTpl<Scalar>
-      DynamicsModelConstrainedForward;
-  typedef typename crocoddyl::ImplicitConstraintModelMultipleTpl<Scalar>
-      ImplicitConstraintModelMultiple;
-  typedef typename crocoddyl::ActionModelAbstractTpl<Scalar>
-      ActionModelAbstract;
-  typedef typename crocoddyl::ActuationModelFloatingBaseTpl<Scalar>
-      ActuationModelFloatingBase;
-  typedef typename crocoddyl::IntegratedActionModelEulerTpl<Scalar>
-      IntegratedActionModelEuler;
-  typedef typename crocoddyl::IntegratorTimeTpl<Scalar> IntegratorTime;
-
-  const std::string RF = "leg_right_6_joint";
-  const std::string LF = "leg_left_6_joint";
-
-  pinocchio::ModelTpl<double> modeld;
-  pinocchio::urdf::buildModel(EXAMPLE_ROBOT_DATA_MODEL_DIR
-                              "/talos_data/robots/talos_reduced.urdf",
-                              pinocchio::JointModelFreeFlyer(), modeld);
-  modeld.lowerPositionLimit.head<7>().array() = -1;
-  modeld.upperPositionLimit.head<7>().array() = 1.;
-  pinocchio::srdf::loadReferenceConfigurations(
-      modeld, EXAMPLE_ROBOT_DATA_MODEL_DIR "/talos_data/srdf/talos.srdf",
-      false);
-
-  pinocchio::ModelTpl<Scalar> model(modeld.cast<Scalar>());
-  std::shared_ptr<crocoddyl::StateMultibodyTpl<Scalar>> state =
-      std::make_shared<crocoddyl::StateMultibodyTpl<Scalar>>(
-          std::make_shared<pinocchio::ModelTpl<Scalar>>(model));
-
-  std::shared_ptr<ActuationModelFloatingBase> actuation =
-      std::make_shared<ActuationModelFloatingBase>(state);
-
-  std::shared_ptr<CostModelAbstract> goalTrackingCost =
-      std::make_shared<CostModelResidual>(
-          state, std::make_shared<ResidualModelFramePlacement>(
-                     state, model.getFrameId("arm_right_7_joint"),
-                     pinocchio::SE3Tpl<Scalar>(
-                         Matrix3s::Identity(),
-                         Vector3s(Scalar(.0), Scalar(.0), Scalar(.4))),
-                     actuation->get_nu()));
-  std::shared_ptr<CostModelAbstract> centroidalCost =
-      std::make_shared<CostModelResidual>(
-          state, std::make_shared<ResidualModelCentroidalMomentum>(
-                     state, Vector6s::Zero(), actuation->get_nu()));
-  std::shared_ptr<CostModelAbstract> comCost =
-      std::make_shared<CostModelResidual>(
-          state, std::make_shared<ResidualModelCoMPosition>(
-                     state, Vector3s::Zero(), actuation->get_nu()));
-  std::shared_ptr<CostModelAbstract> contactForceCost =
-      std::make_shared<CostModelResidual>(
-          state,
-          std::make_shared<ResidualModelContactForce>(
-              state, model.getFrameId(RF), pinocchio::ForceTpl<Scalar>::Zero(),
-              6, actuation->get_nu()));
-  std::shared_ptr<CostModelAbstract> xRegCost =
-      std::make_shared<CostModelResidual>(
-          state,
-          std::make_shared<ResidualModelState>(state, actuation->get_nu()));
-  std::shared_ptr<CostModelAbstract> uRegCost =
-      std::make_shared<CostModelResidual>(
-          state,
-          std::make_shared<ResidualModelControl>(state, actuation->get_nu()));
-
-  // Create a cost model per the running and terminal action model.
-  std::shared_ptr<CostModelSum> runningCostModel =
-      std::make_shared<CostModelSum>(state, actuation->get_nu());
-
-  // Then let's added the running and terminal cost functions
-  runningCostModel->addCost("gripperPose", goalTrackingCost, Scalar(1));
-  runningCostModel->addCost("xReg", xRegCost, Scalar(1e-4));
-  runningCostModel->addCost("uReg", uRegCost, Scalar(1e-4));
-  runningCostModel->addCost("contactforce", contactForceCost, Scalar(1e-4));
-  runningCostModel->addCost("comcost", comCost, Scalar(1e-4));
-  runningCostModel->addCost("centroidal", centroidalCost, Scalar(1e-4));
-
-  std::shared_ptr<ImplicitConstraintModelMultiple> contact_models =
-      std::make_shared<ImplicitConstraintModelMultiple>(state,
-                                                        actuation->get_nu());
-  typename ContactModel::MaskArray mask6d = {
-      {true, true, true, true, true, true}};
-  std::shared_ptr<ContactModel> support_contact_model6D =
-      std::make_shared<ContactModel>(
-          state, model.getFrameId(RF), pinocchio::SE3Tpl<Scalar>::Identity(),
-          pinocchio::LOCAL_WORLD_ALIGNED, actuation->get_nu(),
-          Vector2s(Scalar(0.), Scalar(50.)), mask6d);
-  contact_models->addConstraint(
-      model.frames[model.getFrameId(RF)].name + "_contact",
-      support_contact_model6D);
-
-  typename ContactModel::MaskArray mask3d = {
-      {true, true, true, false, false, false}};
-  std::shared_ptr<ContactModel> support_contact_model3D =
-      std::make_shared<ContactModel>(
-          state, model.getFrameId(LF), pinocchio::SE3Tpl<Scalar>::Identity(),
-          pinocchio::LOCAL_WORLD_ALIGNED, actuation->get_nu(),
-          Vector2s(Scalar(0.), Scalar(50.)), mask3d);
-  contact_models->addConstraint(
-      model.frames[model.getFrameId(LF)].name + "_contact",
-      support_contact_model3D);
-
-  std::shared_ptr<DynamicsModelConstrainedForward> runningDynamics =
-      std::make_shared<DynamicsModelConstrainedForward>(state, actuation,
-                                                        contact_models);
-  std::shared_ptr<ActionModelAbstract> runningModel =
-      std::make_shared<IntegratedActionModelEuler>(
-          runningDynamics, runningCostModel,
-          std::shared_ptr<ConstraintModelManager>(),
-          std::shared_ptr<
-              crocoddyl::ControlParametrizationModelAbstractTpl<Scalar>>(),
-          std::make_shared<IntegratorTime>(Scalar(1e-3)));
-  return runningModel;
 }
 
 template <typename Scalar>
@@ -1164,8 +583,7 @@ void compare_codegen_observer_data(
         direct_data,
     const std::shared_ptr<crocoddyl::ActionDataAbstractTpl<Scalar>>&
         numdiff_data,
-    const Scalar tol, const std::string& prefix,
-    const bool check_cost_gradients = true) {
+    const Scalar tol, const std::string& prefix, const bool terminal = false) {
   const std::shared_ptr<crocoddyl::ObserverDataAbstractTpl<Scalar>>
       codegen_observer_data =
           std::dynamic_pointer_cast<crocoddyl::ObserverDataAbstractTpl<Scalar>>(
@@ -1198,14 +616,14 @@ void compare_codegen_observer_data(
                               prefix + " Fu");
   check_codegen_matrix_approx(codegen_data->Fp, direct_data->Fp, tol,
                               prefix + " Fp");
-  if (check_cost_gradients) {
-    check_codegen_matrix_abs_approx(codegen_data->Lx, numdiff_data->Lx, tol,
-                                    prefix + " Lx");
+  check_codegen_matrix_abs_approx(codegen_data->Lx, numdiff_data->Lx, tol,
+                                  prefix + " Lx");
+  if (!terminal) {
     check_codegen_matrix_abs_approx(codegen_data->Lu, numdiff_data->Lu, tol,
                                     prefix + " Lu");
-    check_codegen_matrix_abs_approx(codegen_data->Lp, numdiff_data->Lp, tol,
-                                    prefix + " Lp");
   }
+  check_codegen_matrix_abs_approx(codegen_data->Lp, numdiff_data->Lp, tol,
+                                  prefix + " Lp");
   check_codegen_matrix_finite(codegen_data->Lxx, prefix + " Lxx");
   check_codegen_matrix_finite(codegen_data->Lxu, prefix + " Lxu");
   check_codegen_matrix_finite(codegen_data->Luu, prefix + " Luu");
@@ -1336,7 +754,7 @@ void test_codegen_observer_parameterized_power_impl(const std::string& name) {
   codegen_model->calc(codegen_data, x_terminal);
   codegen_model->calcDiff(codegen_data, x_terminal);
   compare_codegen_observer_data(codegen_data, direct_data, numdiff_data, tol,
-                                name + " terminal");
+                                name + " terminal", true);
   const MatrixXs terminal_H_codegen =
       assemble_terminal_cost_hessian(codegen_model, codegen_data);
   const MatrixXs terminal_H_direct =
@@ -1388,136 +806,55 @@ void test_codegen_observer_parameterized_power_impl(const std::string& name) {
 
 void test_codegen_4DoFArm() {
   typedef double Scalar;
-  typedef CppAD::cg::CG<Scalar> CGScalar;
-  typedef CppAD::AD<CGScalar> ADScalar;
-  typedef typename crocoddyl::MathBaseTpl<Scalar>::VectorXs VectorXs;
-  typedef typename crocoddyl::MathBaseTpl<Scalar>::Vector3s Vector3s;
-  const Scalar tol_x = Scalar(1e-9);
-  const Scalar tol_diff = Scalar(1e-7);
-  typedef typename crocoddyl::ResidualModelFrameTranslationTpl<Scalar>
-      ResidualModelFrameTranslation;
+  typedef CppAD::AD<CppAD::cg::CG<Scalar>> ADScalar;
+  typedef crocoddyl::MathBaseTpl<Scalar>::VectorXs VectorXs;
+  typedef crocoddyl::MathBaseTpl<Scalar>::Vector3s Vector3s;
 
-  std::shared_ptr<crocoddyl::ActionModelAbstractTpl<Scalar>> runningModelD =
-      build_arm_action_model<Scalar>();
+  const auto reference = build_arm_action_model<Scalar>();
+  crocoddyl::ActionModelCodeGenTpl<Scalar> generated(
+      reference, "pyrene_arm_running", false, 3, set_arm_target<ADScalar>,
+      crocoddyl::defaultCompilerType(), "-O0");
+  const auto reference_data = reference->createData();
+  const auto generated_data = generated.createData();
 
-  // The definition of the ActionModelCodeGen takes the size of the environment
-  // variable, and the function setting the environment variable as arguments.
-  std::shared_ptr<crocoddyl::ActionModelAbstractTpl<Scalar>> runningModelCG =
-      std::make_shared<crocoddyl::ActionModelCodeGenTpl<Scalar>>(
-          runningModelD, "pyrene_arm_running", false, 3, change_env<ADScalar>,
-          crocoddyl::defaultCompilerType(), "-O0");
+  const Vector3s target = Vector3s::Random();
+  set_arm_target(reference, target);
+  generated.update_p(generated_data, target);
 
-  // Check that code-generated action model is the same as original.
-  /**************************************************************************/
-  std::shared_ptr<crocoddyl::ActionDataAbstractTpl<Scalar>> runningDataCG =
-      runningModelCG->createData();
-  std::shared_ptr<crocoddyl::ActionDataAbstractTpl<Scalar>> runningDataD =
-      runningModelD->createData();
-
-  // Change cost reference
-  // ********************************************************/
-  const Vector3s new_ref(Vector3s::Random());
-  crocoddyl::ActionModelCodeGenTpl<Scalar>* rmcg =
-      static_cast<crocoddyl::ActionModelCodeGenTpl<Scalar>*>(
-          runningModelCG.get());
-  rmcg->update_p(runningDataCG, new_ref);
-  crocoddyl::IntegratedActionModelEulerTpl<Scalar>* m =
-      static_cast<crocoddyl::IntegratedActionModelEulerTpl<Scalar>*>(
-          runningModelD.get());
-  crocoddyl::DynamicsModelConstrainedForwardTpl<Scalar>* md =
-      static_cast<crocoddyl::DynamicsModelConstrainedForwardTpl<Scalar>*>(
-          m->get_dynamics().get());
-
-  std::shared_ptr<ResidualModelFrameTranslation> residual =
-      std::static_pointer_cast<ResidualModelFrameTranslation>(
-          m->get_costs()
-              ->get_costs()
-              .find("gripperTrans")
-              ->second->cost->get_residual());
-  residual->set_id(md->get_pinocchio().getFrameId("gripper_left_joint"));
-  residual->set_reference(new_ref);
-  /*************************************************************/
-
-  VectorXs x_rand = runningModelCG->get_state()->zero();
-  x_rand.tail(runningModelCG->get_state()->get_nv()).setConstant(Scalar(0.1));
-  VectorXs u_rand = VectorXs::Random(runningModelCG->get_nu());
-  runningModelD->calc(runningDataD, x_rand, u_rand);
-  runningModelD->calcDiff(runningDataD, x_rand, u_rand);
-  runningModelCG->calc(runningDataCG, x_rand, u_rand);
-  runningModelCG->calcDiff(runningDataCG, x_rand, u_rand);
-
-  check_codegen_matrix_approx(runningDataCG->xnext, runningDataD->xnext, tol_x,
-                              "arm xnext");
-  BOOST_CHECK_CLOSE(runningDataCG->cost, runningDataD->cost, Scalar(1e-10));
-  check_codegen_matrix_approx(runningDataCG->Lx, runningDataD->Lx, tol_diff,
-                              "arm Lx");
-  check_codegen_matrix_approx(runningDataCG->Lu, runningDataD->Lu, tol_diff,
-                              "arm Lu");
-  check_codegen_matrix_approx(runningDataCG->Lxx, runningDataD->Lxx, tol_diff,
-                              "arm Lxx");
-  check_codegen_matrix_approx(runningDataCG->Lxu, runningDataD->Lxu, tol_diff,
-                              "arm Lxu");
-  check_codegen_matrix_approx(runningDataCG->Luu, runningDataD->Luu, tol_diff,
-                              "arm Luu");
-  check_codegen_matrix_approx(runningDataCG->Fx, runningDataD->Fx, tol_diff,
-                              "arm Fx");
-  check_codegen_matrix_approx(runningDataCG->Fu, runningDataD->Fu, tol_diff,
-                              "arm Fu");
+  VectorXs x = reference->get_state()->zero();
+  x.tail(reference->get_state()->get_nv()).setConstant(0.1);
+  const VectorXs u = VectorXs::Random(reference->get_nu());
+  reference->calc(reference_data, x, u);
+  reference->calcDiff(reference_data, x, u);
+  generated.calc(generated_data, x, u);
+  generated.calcDiff(generated_data, x, u);
+  compare_codegen_action_data(*generated_data, *reference_data, 1e-9, 1e-7,
+                              1e-10);
 }
 
 void test_codegen_bipedal() {
   typedef double Scalar;
-  typedef CppAD::cg::CG<Scalar> CGScalar;
-  typedef CppAD::AD<CGScalar> ADScalar;
-  typedef typename crocoddyl::MathBaseTpl<Scalar>::VectorXs VectorXs;
-  const Scalar tol_x = Scalar(1e-9);
-  const Scalar tol_diff = Scalar(1e-6);
-  std::shared_ptr<crocoddyl::ActionModelAbstractTpl<Scalar>> runningModelD =
-      build_bipedal_action_model<Scalar>();
-  std::shared_ptr<crocoddyl::ActionModelAbstractTpl<ADScalar>> runningModelAD =
-      build_bipedal_action_model<ADScalar>();
+  typedef CppAD::AD<CppAD::cg::CG<Scalar>> ADScalar;
+  typedef crocoddyl::MathBaseTpl<Scalar>::VectorXs VectorXs;
 
-  const typename crocoddyl::ActionModelCodeGenTpl<Scalar>::ParamsEnvironment
-      empty_update =
-          [](std::shared_ptr<crocoddyl::ActionModelAbstractTpl<ADScalar>>,
-             const Eigen::Ref<
-                 const typename crocoddyl::MathBaseTpl<ADScalar>::VectorXs>&) {
-          };
-  std::shared_ptr<crocoddyl::ActionModelAbstractTpl<Scalar>> runningModelCG =
-      std::make_shared<crocoddyl::ActionModelCodeGenTpl<Scalar>>(
-          runningModelAD, "pyrene_biped", false, 0, empty_update,
-          crocoddyl::defaultCompilerType(), "-O0");
+  const auto reference = build_bipedal_action_model<Scalar>();
+  crocoddyl::ActionModelCodeGenTpl<Scalar> generated(
+      build_bipedal_action_model<ADScalar>(), "pyrene_biped", false, 0,
+      [](std::shared_ptr<crocoddyl::ActionModelAbstractTpl<ADScalar>>,
+         const Eigen::Ref<const crocoddyl::MathBaseTpl<ADScalar>::VectorXs>&) {
+      },
+      crocoddyl::defaultCompilerType(), "-O0");
+  const auto reference_data = reference->createData();
+  const auto generated_data = generated.createData();
 
-  // Check that code-generated action model is the same as original.
-  /**************************************************************************/
-  std::shared_ptr<crocoddyl::ActionDataAbstractTpl<Scalar>> runningDataCG =
-      runningModelCG->createData();
-  std::shared_ptr<crocoddyl::ActionDataAbstractTpl<Scalar>> runningDataD =
-      runningModelD->createData();
-  VectorXs x_rand = runningModelCG->get_state()->rand();
-  VectorXs u_rand = VectorXs::Random(runningModelCG->get_nu());
-  runningModelD->calc(runningDataD, x_rand, u_rand);
-  runningModelD->calcDiff(runningDataD, x_rand, u_rand);
-  runningModelCG->calc(runningDataCG, x_rand, u_rand);
-  runningModelCG->calcDiff(runningDataCG, x_rand, u_rand);
-
-  check_codegen_matrix_approx(runningDataCG->xnext, runningDataD->xnext, tol_x,
-                              "biped xnext");
-  BOOST_CHECK_CLOSE(runningDataCG->cost, runningDataD->cost, Scalar(1e-10));
-  check_codegen_matrix_approx(runningDataCG->Lx, runningDataD->Lx, tol_diff,
-                              "biped Lx");
-  check_codegen_matrix_approx(runningDataCG->Lu, runningDataD->Lu, tol_diff,
-                              "biped Lu");
-  check_codegen_matrix_approx(runningDataCG->Lxx, runningDataD->Lxx, tol_diff,
-                              "biped Lxx");
-  check_codegen_matrix_approx(runningDataCG->Lxu, runningDataD->Lxu, tol_diff,
-                              "biped Lxu");
-  check_codegen_matrix_approx(runningDataCG->Luu, runningDataD->Luu, tol_diff,
-                              "biped Luu");
-  check_codegen_matrix_approx(runningDataCG->Fx, runningDataD->Fx, tol_diff,
-                              "biped Fx");
-  check_codegen_matrix_approx(runningDataCG->Fu, runningDataD->Fu, tol_diff,
-                              "biped Fu");
+  const VectorXs x = reference->get_state()->rand();
+  const VectorXs u = VectorXs::Random(reference->get_nu());
+  reference->calc(reference_data, x, u);
+  reference->calcDiff(reference_data, x, u);
+  generated.calc(generated_data, x, u);
+  generated.calcDiff(generated_data, x, u);
+  compare_codegen_action_data(*generated_data, *reference_data, 1e-9, 1e-6,
+                              1e-10);
 }
 
 void test_codegen_freeflyer_autodiff_manifold() {
@@ -1998,8 +1335,6 @@ void test_codegen_observer_state_environment_autodiff_impl(
 
   const Scalar tol =
       std::is_same<Scalar, float>::value ? Scalar(5e-3) : Scalar(1e-7);
-  const Scalar fd_step =
-      std::is_same<Scalar, float>::value ? Scalar(3e-3) : Scalar(1e-5);
   const pinocchio::ModelTpl<double> modeld = build_codegen_freeflyer_model();
   std::shared_ptr<ParameterManager> direct_params;
   std::shared_ptr<crocoddyl::ParameterManagerTpl<ADScalar>> ad_params;
@@ -2071,20 +1406,7 @@ void test_codegen_observer_state_environment_autodiff_impl(
   codegen_model->calc(codegen_data, x, w);
   codegen_model->calcDiff(codegen_data, x, w);
   compare_codegen_observer_data(codegen_data, direct_data, numdiff_data, tol,
-                                "observer-state-env", false);
-  const VectorXs running_grad_fd = finite_difference_running_cost_gradient(
-      direct_model, direct_data, x, w, p, fd_step);
-  const std::size_t ndx = direct_model->get_state()->get_ndx();
-  const std::size_t nu = direct_model->get_nu();
-  check_codegen_matrix_abs_approx(codegen_data->Lx,
-                                  VectorXs(running_grad_fd.head(ndx)), tol,
-                                  "observer-state-env Lx");
-  check_codegen_matrix_abs_approx(codegen_data->Lu,
-                                  VectorXs(running_grad_fd.segment(ndx, nu)),
-                                  tol, "observer-state-env Lu");
-  check_codegen_matrix_abs_approx(
-      codegen_data->Lp, VectorXs(running_grad_fd.tail(direct_model->get_np())),
-      tol, "observer-state-env Lp");
+                                "observer-state-env");
 
   codegen_terminal_data->Fu.setConstant(Scalar(31));
   codegen_terminal_data->Lu.setConstant(Scalar(32));
@@ -2115,16 +1437,7 @@ void test_codegen_observer_state_environment_autodiff_impl(
   BOOST_CHECK(codegen_terminal_data->Hu.isConstant(Scalar(37)));
   compare_codegen_observer_data(codegen_terminal_data, direct_data,
                                 numdiff_data, tol,
-                                "observer-state-env terminal", false);
-  const VectorXs terminal_grad_fd = finite_difference_terminal_cost_gradient(
-      direct_model, direct_data, x, p, fd_step);
-  check_codegen_matrix_abs_approx(codegen_terminal_data->Lx,
-                                  VectorXs(terminal_grad_fd.head(ndx)), tol,
-                                  "observer-state-env terminal Lx");
-  check_codegen_matrix_abs_approx(
-      codegen_terminal_data->Lp,
-      VectorXs(terminal_grad_fd.tail(direct_model->get_np())), tol,
-      "observer-state-env terminal Lp");
+                                "observer-state-env terminal", true);
 
   const bool malloc_was_allowed = Eigen::internal::is_malloc_allowed();
   Eigen::internal::set_is_malloc_allowed(false);

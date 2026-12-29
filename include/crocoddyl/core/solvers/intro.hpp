@@ -220,7 +220,6 @@ class SolverIntroTpl : public SolverFDDPTpl<_Scalar> {
 
   using SolverAbstract::feasnorm_;
   using SolverAbstract::is_feasible_;
-  using SolverAbstract::th_gaptol_;
   using SolverAbstract::us_;
   using SolverAbstract::xs_;
   using SolverFDDP::alphas_;
@@ -264,7 +263,6 @@ class SolverIntroTpl : public SolverFDDPTpl<_Scalar> {
   using SolverFDDP::upsilon_decfactor_;
   using SolverFDDP::Vp_;
   using SolverFDDP::Vpp_;
-  using SolverFDDP::Vpp_sym_;
   using SolverFDDP::Vpx_;
   using SolverFDDP::Vpx_f_;
   using SolverFDDP::Vx_;
@@ -276,6 +274,8 @@ class SolverIntroTpl : public SolverFDDPTpl<_Scalar> {
 
   void calcLuNullDir();
   void calcQrNullDir();
+  void computeRangePolicy(const std::size_t t, const ActionModelAbstract& model,
+                          const ActionDataAbstract& data);
   void computeNullPolicy(const std::size_t t);
   void computeNullBatchPolicy(const std::size_t t);
   void computeSchurPolicy(const std::size_t t);
@@ -302,9 +302,8 @@ class SolverIntroTpl : public SolverFDDPTpl<_Scalar> {
       Qxz_;  //!< Hessian of the reduced Hamiltonian \f$\mathbf{Q_{xz}}\f$
   std::vector<MatrixXs>
       Quz_;  //!< Hessian of the reduced Hamiltonian \f$\mathbf{Q_{uz}}\f$
-  std::vector<MatrixXs> QzzinvQzu_;
   std::vector<MatrixXs> Qpz_;
-  std::vector<MatrixXs> Qzx_;
+  MatrixXs Qzx_;  //!< State-feedback workspace for the sequential backward pass
   std::vector<MatrixXs> Pn_;
   std::vector<MatrixXs> QuuP_2Qpu_;
   std::vector<VectorXs>

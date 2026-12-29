@@ -260,14 +260,14 @@ class ActionModelAbstractTpl : public ActionModelBase {
   virtual bool checkData(const std::shared_ptr<ActionDataAbstract>& data);
 
   /**
-   * @brief Computes the quasic static commands
+   * @brief Computes the quasi-static commands
    *
-   * The quasic static commands are the ones produced for a the reference
+   * The quasi-static commands are the ones produced for the reference
    * posture as an equilibrium point, i.e. for
    * \f$\mathbf{f^q_x}\delta\mathbf{q}+\mathbf{f_u}\delta\mathbf{u}=\mathbf{0}\f$
    *
    * @param[in] data    Action data
-   * @param[out] u      Quasic static commands
+   * @param[out] u      Quasi-static commands
    * @param[in] x       State point (velocity has to be zero)
    * @param[in] maxiter Maximum allowed number of iterations
    * @param[in] tol     Tolerance
@@ -279,15 +279,15 @@ class ActionModelAbstractTpl : public ActionModelBase {
                            const Scalar tol = Scalar(1e-9));
 
   /**
-   * @copybrief quasicStatic()
+   * @copybrief quasiStatic()
    *
-   * @copydetails quasicStatic()
+   * Calls `quasiStatic()` and returns the computed commands.
    *
    * @param[in] data    Action data
    * @param[in] x       State point (velocity has to be zero)
    * @param[in] maxiter Maximum allowed number of iterations
    * @param[in] tol     Tolerance
-   * @return Quasic static commands
+   * @return Quasi-static commands
    */
   VectorXs quasiStatic_x(const std::shared_ptr<ActionDataAbstract>& data,
                          const VectorXs& x, const std::size_t maxiter = 100,
@@ -301,7 +301,7 @@ class ActionModelAbstractTpl : public ActionModelBase {
   /**
    * @brief Return the dimension of the cost-residual vector
    */
-  std::size_t get_nr() const;
+  virtual std::size_t get_nr() const;
 
   /**
    * @brief Return the dimension of the parameter vector
@@ -408,15 +408,7 @@ class ActionModelAbstractTpl : public ActionModelBase {
   VectorXs u_ub_;            //!< Upper control limits
   bool has_control_limits_;  //!< Indicates whether any of the control limits is
                              //!< finite
-  ActionModelAbstractTpl()
-      : nu_(0),
-        nr_(0),
-        np_(0),
-        ng_(0),
-        nh_(0),
-        ng_T_(0),
-        nh_T_(0),
-        state_(nullptr) {}
+  ActionModelAbstractTpl();
 
   /**
    * @brief Update the status of the control limits (i.e. if there are defined
@@ -504,13 +496,23 @@ struct ActionDataAbstractTpl {
     Lpp.conservativeResize(np, np);
     Lpx.conservativeResize(np, ndx);
     Lpu.conservativeResize(np, nu);
+    resizeConstraints(ng, nh, ndx, np);
+    Gu.conservativeResize(ng, nu);
+    Hu.conservativeResize(nh, nu);
+  }
+
+  /**
+   * @brief Resize constraint values and their state and parameter Jacobians
+   *
+   * Existing coefficients are preserved where dimensions overlap.
+   */
+  void resizeConstraints(const std::size_t ng, const std::size_t nh,
+                         const std::size_t ndx, const std::size_t np) {
     g.conservativeResize(ng);
     Gx.conservativeResize(ng, ndx);
-    Gu.conservativeResize(ng, nu);
     Gp.conservativeResize(ng, np);
     h.conservativeResize(nh);
     Hx.conservativeResize(nh, ndx);
-    Hu.conservativeResize(nh, nu);
     Hp.conservativeResize(nh, np);
   }
 

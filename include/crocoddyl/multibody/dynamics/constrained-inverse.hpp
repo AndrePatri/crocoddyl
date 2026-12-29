@@ -63,12 +63,22 @@ class DynamicsModelConstrainedInverseTpl
       std::shared_ptr<ImplicitConstraintModelMultiple> implicit_constraints,
       const std::size_t np = 0,
       const DynamicsType dyn_type = DynamicsType::ContinuousControl);
-  virtual ~DynamicsModelConstrainedInverseTpl() = default;
+  ~DynamicsModelConstrainedInverseTpl() override = default;
 
   using Base::calc;
   using Base::calcDiff;
   using Base::calcDiff_xu;
   using Base::createData;
+
+  void allocateNoiseProjectionData(DynamicsDataAbstract& data) const override;
+
+  void calcNoiseProjection(DynamicsDataAbstract& data,
+                           const Eigen::Ref<const VectorXs>& x,
+                           const Eigen::Ref<const VectorXs>& w) const override;
+
+  void calcDiffNoiseProjection(
+      DynamicsDataAbstract& data, const Eigen::Ref<const VectorXs>& x,
+      const Eigen::Ref<const VectorXs>& w) const override;
 
   /** @brief Compute terminal multibody and constraint quantities */
   virtual void calc(const std::shared_ptr<DynamicsDataAbstract>& data,
@@ -138,7 +148,7 @@ class DynamicsModelConstrainedInverseTpl
       const;
 
   /** @brief Return the shared parameter manager, or null when unset */
-  const std::shared_ptr<ParameterManager>& get_params() const;
+  const std::shared_ptr<ParameterManager>& get_params() const override;
 
   /** @brief Return the Pinocchio model owned by the state */
   pinocchio::ModelTpl<Scalar>& get_pinocchio() const;
@@ -311,7 +321,7 @@ struct DynamicsDataConstrainedInverseTpl
             *other.parameter_regressor, &multibody)) {
     Base::shared = &multibody;
   }
-  virtual ~DynamicsDataConstrainedInverseTpl() = default;
+  ~DynamicsDataConstrainedInverseTpl() override = default;
 
   /** @brief Resize parameter-dependent storage after set_params() */
   template <template <typename Scalar> class Model>

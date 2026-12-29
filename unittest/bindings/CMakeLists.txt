@@ -16,7 +16,6 @@ set(${PROJECT_NAME}_PYTHON_BINDINGS_TESTS
     params_data
     parameter_manager
     time_parameterization
-    action_integration
     lqr
     implicit_constraints
     multibody_actuation
@@ -30,6 +29,8 @@ set(${PROJECT_NAME}_PYTHON_BINDINGS_TESTS
 if(BUILD_WITH_CODEGEN_SUPPORT)
   list(APPEND ${PROJECT_NAME}_PYTHON_BINDINGS_TESTS codegen_float32)
 endif()
+
+python_build(. "test_utils.py")
 
 foreach(TEST ${${PROJECT_NAME}_PYTHON_BINDINGS_TESTS})
   python_build(. "test_${TEST}.py")

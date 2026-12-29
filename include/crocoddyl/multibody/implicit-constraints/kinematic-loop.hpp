@@ -82,7 +82,7 @@ class KinematicLoopModelTpl
                         const pinocchio::ReferenceFrame type,
                         const Vector2s& gains = Vector2s::Zero(),
                         const MaskArray& mask = DefaultMask());
-  virtual ~KinematicLoopModelTpl() = default;
+  ~KinematicLoopModelTpl() override = default;
 
   /**
    * @brief Compute the kinematic-loop Jacobian and acceleration drift
@@ -111,7 +111,7 @@ class KinematicLoopModelTpl
    */
   virtual void updateForce(
       const std::shared_ptr<ImplicitConstraintDataAbstract>& data,
-      const VectorXs& force) override;
+      const Eigen::Ref<const VectorXs>& force) override;
 
   /**
    * @brief Update the stack of loop-force Jacobians
@@ -248,6 +248,7 @@ struct KinematicLoopDataTpl
         f1Jf1(6, model->get_state()->get_nv()),
         f2Jf2(6, model->get_state()->get_nv()),
         f1Jf2(6, model->get_state()->get_nv()),
+        Jrel(6, model->get_state()->get_nv()),
         v1_partial_dq(6, model->get_state()->get_nv()),
         v2_partial_dq(6, model->get_state()->get_nv()),
         f1_v1_partial_dq(6, model->get_state()->get_nv()),
@@ -294,6 +295,7 @@ struct KinematicLoopDataTpl
     f1Jf1.setZero();
     f2Jf2.setZero();
     f1Jf2.setZero();
+    Jrel.setZero();
     v1_partial_dq.setZero();
     v2_partial_dq.setZero();
     f1_v1_partial_dq.setZero();
@@ -315,7 +317,7 @@ struct KinematicLoopDataTpl
     dvel_dq.setZero();
     dtau_dq_tmp.setZero();
   }
-  virtual ~KinematicLoopDataTpl() = default;
+  ~KinematicLoopDataTpl() override = default;
 
   using Base::a0;
   using Base::da0_dx;
@@ -338,6 +340,7 @@ struct KinematicLoopDataTpl
   Matrix6xs f1Jf1;
   Matrix6xs f2Jf2;
   Matrix6xs f1Jf2;
+  Matrix6xs Jrel;  //!< Workspace for the relative frame Jacobian
   Matrix6xs v1_partial_dq;
   Matrix6xs v2_partial_dq;
   Matrix6xs f1_v1_partial_dq;

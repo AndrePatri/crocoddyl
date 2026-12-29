@@ -41,7 +41,7 @@ class LQRParamsTpl : public ActionModelParamsAbstractTpl<_Scalar> {
 
   LQRParamsTpl(std::shared_ptr<StateAbstract> state, const std::size_t np);
   LQRParamsTpl(const std::size_t nx, const std::size_t np);
-  virtual ~LQRParamsTpl() = default;
+  ~LQRParamsTpl() override = default;
 
   virtual void update(const std::shared_ptr<ParamsDataAbstract>& data,
                       const Eigen::Ref<const VectorXs>& p) override;
@@ -178,8 +178,8 @@ class ActionModelLQRTpl : public ActionModelAbstractTpl<_Scalar> {
    *
    * @param[in] nx         Dimension of state vector
    * @param[in] nu         Dimension of control vector
-   * @param[in] drif_free  Enable / disable the bias term of the linear dynamics
-   * (default true)
+   * @param[in] drift_free Enable or disable the bias term of the linear
+   * dynamics (default true)
    */
   ActionModelLQRTpl(const std::size_t nx, const std::size_t nu,
                     const bool drift_free = true);

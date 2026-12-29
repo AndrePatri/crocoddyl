@@ -38,6 +38,26 @@ class DynamicsModelBase {
   CROCODDYL_BASE_CAST(DynamicsModelBase, DynamicsModelAbstractTpl)
 };
 
+/** @brief Projected process noise and its tangent-space Jacobians */
+template <typename Scalar>
+struct NoiseProjectionDataTpl {
+  explicit NoiseProjectionDataTpl(const std::size_t ndx)
+      : wc(MathBaseTpl<Scalar>::VectorXs::Zero(ndx)),
+        N(MathBaseTpl<Scalar>::MatrixXs::Identity(ndx, ndx)),
+        dwc_dx(MathBaseTpl<Scalar>::MatrixXs::Zero(ndx, ndx)) {}
+  virtual ~NoiseProjectionDataTpl() = default;
+
+  void setZero() {
+    wc.setZero();
+    N.setZero();
+    dwc_dx.setZero();
+  }
+
+  typename MathBaseTpl<Scalar>::VectorXs wc;      //!< Projected noise, N * w
+  typename MathBaseTpl<Scalar>::MatrixXs N;       //!< Noise Jacobian
+  typename MathBaseTpl<Scalar>::MatrixXs dwc_dx;  //!< State Jacobian
+};
+
 /**
  * @brief Abstract class for dynamics models
  *
@@ -89,6 +109,7 @@ class DynamicsModelAbstractTpl : public DynamicsModelBase {
   typedef _Scalar Scalar;
   typedef MathBaseTpl<Scalar> MathBase;
   typedef DynamicsDataAbstractTpl<Scalar> DynamicsDataAbstract;
+  typedef NoiseProjectionDataTpl<Scalar> NoiseProjectionData;
   typedef ParameterDataManagerTpl<Scalar> ParameterDataManager;
   typedef ParameterManagerTpl<Scalar> ParameterManager;
   typedef StateAbstractTpl<Scalar> StateAbstract;
@@ -110,7 +131,7 @@ class DynamicsModelAbstractTpl : public DynamicsModelBase {
       const DynamicsType dyn_type = DynamicsType::ContinuousControl,
       const std::size_t np = 0, const std::size_t nu = 0,
       const std::size_t ng = 0, const std::size_t nh = 0);
-  virtual ~DynamicsModelAbstractTpl() = default;
+  ~DynamicsModelAbstractTpl() override = default;
 
   /**
    * @brief Compute the system acceleration
@@ -226,6 +247,11 @@ class DynamicsModelAbstractTpl : public DynamicsModelBase {
                           std::shared_ptr<ParameterManager> params);
 
   /**
+   * @brief Return the attached parameter manager, or null when unset
+   */
+  virtual const std::shared_ptr<ParameterManager>& get_params() const;
+
+  /**
    * @brief Update the active parameter vector inside the given dynamics data
    *
    * Parameterized dynamics models override this hook when they support
@@ -325,6 +351,12 @@ class DynamicsModelAbstractTpl : public DynamicsModelBase {
    */
   const VectorXs& get_tau_meas() const;
 
+  /** @brief Return the lower bounds on the dynamics input (default -inf). */
+  const VectorXs& get_u_lb() const;
+
+  /** @brief Return the upper bounds on the dynamics input (default +inf). */
+  const VectorXs& get_u_ub() const;
+
   /**
    * @brief Return the parameter lower bounds
    */
@@ -359,6 +391,26 @@ class DynamicsModelAbstractTpl : public DynamicsModelBase {
    */
   virtual void print(std::ostream& os) const;
 
+  /** @brief Allocate projection workspace on a nominal dynamics evaluation. */
+  virtual void allocateNoiseProjectionData(DynamicsDataAbstract& data) const;
+
+  /**
+   * @brief Compute the projected noise and its noise Jacobian
+   *
+   * Allocate the projection workspace first, then call this after running-node
+   * calc() at the same x. The default projection is the identity. The
+   * projection is linear in w for a fixed x.
+   */
+  virtual void calcNoiseProjection(DynamicsDataAbstract& data,
+                                   const Eigen::Ref<const VectorXs>& x,
+                                   const Eigen::Ref<const VectorXs>& w) const;
+
+  /** @brief Compute the state Jacobian after calcNoiseProjection() at x and w.
+   */
+  virtual void calcDiffNoiseProjection(
+      DynamicsDataAbstract& data, const Eigen::Ref<const VectorXs>& x,
+      const Eigen::Ref<const VectorXs>& w) const;
+
  protected:
   std::size_t nu_;                        //!< Control dimension
   std::size_t np_;                        //!< Parameter dimension
@@ -370,14 +422,10 @@ class DynamicsModelAbstractTpl : public DynamicsModelBase {
   VectorXs p_lb_;          //!< Parameter lower bounds
   VectorXs p_ub_;          //!< Parameter upper bounds
   DynamicsType dyn_type_;  //!< Type of dynamics behavior
+  VectorXs u_lb_;          //!< Control lower bounds
+  VectorXs u_ub_;          //!< Control upper bounds
 
-  DynamicsModelAbstractTpl()
-      : nu_(0),
-        np_(0),
-        ng_(0),
-        nh_(0),
-        state_(nullptr),
-        dyn_type_(DynamicsType::ContinuousControl) {}
+  DynamicsModelAbstractTpl();
 };
 
 /**
@@ -471,6 +519,9 @@ struct DynamicsDataAbstractTpl {
     Gu.setZero();
     Gp.setZero();
     tmp_ustatic.setZero();
+    if (projection) {
+      projection->setZero();
+    }
   }
 
   DataCollectorAbstract* shared;  //!< Non-owning shared cost/constraint data
@@ -493,6 +544,8 @@ struct DynamicsDataAbstractTpl {
   MatrixXs Gu;     //!< Jacobian of inequality constraints w.r.t. the control
   MatrixXs Gp;     //!< Jacobian of inequality constraints w.r.t. the parameters
   VectorXs tmp_ustatic;  //!< Temporary vector for quasi-static computation
+  std::shared_ptr<NoiseProjectionDataTpl<Scalar>>
+      projection;  //!< Optional process-noise workspace
 };
 
 }  // namespace crocoddyl

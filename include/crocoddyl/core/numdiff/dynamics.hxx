@@ -21,7 +21,12 @@ DynamicsModelNumDiffTpl<Scalar>::DynamicsModelNumDiffTpl(
            internal::checkNumDiffModel(model)->get_nh()),
       model_(internal::checkNumDiffModel(model)),
       params_(nullptr),
-      e_jac_(sqrt(Scalar(2.0) * std::numeric_limits<Scalar>::epsilon())) {}
+      xzero_(model_->get_state()->zero()),
+      e_jac_(sqrt(Scalar(2.0) * std::numeric_limits<Scalar>::epsilon())) {
+  this->tau_meas_ = model_->get_tau_meas();
+  this->u_lb_ = model_->get_u_lb();
+  this->u_ub_ = model_->get_u_ub();
+}
 
 template <typename Scalar>
 DynamicsModelNumDiffTpl<Scalar>::DynamicsModelNumDiffTpl(
@@ -35,6 +40,7 @@ DynamicsModelNumDiffTpl<Scalar>::DynamicsModelNumDiffTpl(
            internal::checkNumDiffModel(model)->get_nh()),
       model_(internal::checkNumDiffModel(model)),
       params_(params),
+      xzero_(model_->get_state()->zero()),
       e_jac_(sqrt(Scalar(2.0) * std::numeric_limits<Scalar>::epsilon())) {
   if (params_ == nullptr) {
     throw_pretty("Invalid argument: params is null");
@@ -43,6 +49,40 @@ DynamicsModelNumDiffTpl<Scalar>::DynamicsModelNumDiffTpl(
       params_->get_state()->get_ndx() != state_->get_ndx()) {
     throw_pretty("Invalid argument: params has an incompatible state");
   }
+  this->tau_meas_ = model_->get_tau_meas();
+  this->u_lb_ = model_->get_u_lb();
+  this->u_ub_ = model_->get_u_ub();
+}
+
+template <typename Scalar>
+void DynamicsModelNumDiffTpl<Scalar>::allocateNoiseProjectionData(
+    DynamicsDataAbstract& data) const {
+  auto& d = static_cast<Data&>(data);
+  model_->allocateNoiseProjectionData(*d.data_0);
+  d.projection = d.data_0->projection;
+}
+
+template <typename Scalar>
+void DynamicsModelNumDiffTpl<Scalar>::calcNoiseProjection(
+    DynamicsDataAbstract& data, const Eigen::Ref<const VectorXs>& x,
+    const Eigen::Ref<const VectorXs>& w) const {
+  auto& d = static_cast<Data&>(data);
+  model_->calcNoiseProjection(*d.data_0, x, w);
+}
+
+template <typename Scalar>
+void DynamicsModelNumDiffTpl<Scalar>::calcDiffNoiseProjection(
+    DynamicsDataAbstract& data, const Eigen::Ref<const VectorXs>& x,
+    const Eigen::Ref<const VectorXs>& w) const {
+  auto& d = static_cast<Data&>(data);
+  model_->calcDiffNoiseProjection(*d.data_0, x, w);
+}
+
+template <typename Scalar>
+void DynamicsModelNumDiffTpl<Scalar>::update_tau(
+    const Eigen::Ref<const VectorXs>& tau_meas) {
+  model_->update_tau(tau_meas);
+  this->tau_meas_ = model_->get_tau_meas();
 }
 
 template <typename Scalar>
@@ -116,7 +156,7 @@ void DynamicsModelNumDiffTpl<Scalar>::calcDiff_xu(
 
   assertStableStateFD(x);
 
-  model_->get_state()->diff(model_->get_state()->zero(), x, d->dx);
+  model_->get_state()->diff(xzero_, x, d->dx);
   d->x_norm = d->dx.norm();
   d->dx.setZero();
   d->xh_jac = e_jac_ * std::max(Scalar(1.), d->x_norm);
@@ -204,7 +244,7 @@ void DynamicsModelNumDiffTpl<Scalar>::calcDiff_xu(
 
   assertStableStateFD(x);
 
-  model_->get_state()->diff(model_->get_state()->zero(), x, d->dx);
+  model_->get_state()->diff(xzero_, x, d->dx);
   d->x_norm = d->dx.norm();
   d->dx.setZero();
   d->xh_jac = e_jac_ * std::max(Scalar(1.), d->x_norm);
@@ -318,6 +358,13 @@ DynamicsModelNumDiffTpl<Scalar>::createData(
 }
 
 template <typename Scalar>
+bool DynamicsModelNumDiffTpl<Scalar>::checkData(
+    const std::shared_ptr<DynamicsDataAbstract>& data) {
+  const auto* d = dynamic_cast<const Data*>(data.get());
+  return d != nullptr && model_->checkData(d->data_0);
+}
+
+template <typename Scalar>
 void DynamicsModelNumDiffTpl<Scalar>::set_params(
     const std::shared_ptr<DynamicsDataAbstract>& data,
     std::shared_ptr<ParameterManager> params) {
@@ -334,6 +381,7 @@ void DynamicsModelNumDiffTpl<Scalar>::set_params(
   this->np_ = params_->get_np();
   d->resize(this);
   model_->set_params(d->data_0, params_);
+  d->shared = d->data_0->shared;
   for (std::size_t ix = 0; ix < d->data_x.size(); ++ix) {
     model_->set_params(d->data_x[ix], params_);
   }

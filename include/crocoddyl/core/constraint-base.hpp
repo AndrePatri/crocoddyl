@@ -78,7 +78,7 @@ class ConstraintModelAbstractTpl : public ConstraintModelBase {
                              const std::size_t ng, const std::size_t nh);
 
   /**
-   * @copybrief Initialize the constraint model
+   * @brief Initialize the constraint model
    *
    * @param[in] state    State of the multibody system
    * @param[in] nu       Dimension of control vector
@@ -268,8 +268,7 @@ class ConstraintModelAbstractTpl : public ConstraintModelBase {
   bool T_constraint_;  //!< Label that indicates if the constraint is imposed in
                        //!< terminal nodes as well
   VectorXs unone_;     //!< No control vector
-  ConstraintModelAbstractTpl()
-      : state_(nullptr), residual_(nullptr), nu_(0), ng_(0), nh_(0) {}
+  ConstraintModelAbstractTpl();
 };
 
 template <typename _Scalar>

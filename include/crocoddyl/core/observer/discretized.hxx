@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <limits>
 
-#include "crocoddyl/core/integrator/dynamics-parameter-access.hxx"
 #include "crocoddyl/core/observer/discretized.hpp"
 #include "crocoddyl/core/utils/exception.hpp"
 
@@ -21,17 +20,17 @@ DiscretizedObserverModelTpl<Scalar>::DiscretizedObserverModelTpl(
     std::shared_ptr<CostModelSum> costs, const std::size_t ntau,
     std::shared_ptr<ConstraintModelManager> constraints)
     : Base(
-          detail::check_observer_model(dynamics)->get_state(), ntau,
-          /*nu=*/detail::check_observer_model(dynamics)->get_state()->get_ndx(),
+          internal::checkObserverModel(dynamics)->get_state(), ntau,
+          /*nu=*/internal::checkObserverModel(dynamics)->get_state()->get_ndx(),
           /*nr=*/0,
-          /*ng=*/detail::check_observer_model(dynamics)->get_ng() +
+          /*ng=*/internal::checkObserverModel(dynamics)->get_ng() +
               (constraints != nullptr ? constraints->get_ng() : 0),
-          /*nh=*/detail::check_observer_model(dynamics)->get_nh() +
+          /*nh=*/internal::checkObserverModel(dynamics)->get_nh() +
               (constraints != nullptr ? constraints->get_nh() : 0),
           /*ng_T=*/constraints != nullptr ? constraints->get_ng_T() : 0,
           /*nh_T=*/constraints != nullptr ? constraints->get_nh_T() : 0,
-          /*np=*/detail::check_observer_model(dynamics)->get_np()),
-      dynamics_(detail::check_observer_model(dynamics)),
+          /*np=*/internal::checkObserverModel(dynamics)->get_np()),
+      dynamics_(internal::checkObserverModel(dynamics)),
       costs_(costs),
       constraints_(constraints),
       params_(nullptr) {
@@ -146,12 +145,7 @@ void DiscretizedObserverModelTpl<Scalar>::calc(
       constraints_ != nullptr ? constraints_->get_ng_T() : 0;
   const std::size_t nh_T =
       constraints_ != nullptr ? constraints_->get_nh_T() : 0;
-  d->g.conservativeResize(ng_T);
-  d->Gx.conservativeResize(ng_T, state_->get_ndx());
-  d->Gp.conservativeResize(ng_T, np_);
-  d->h.conservativeResize(nh_T);
-  d->Hx.conservativeResize(nh_T, state_->get_ndx());
-  d->Hp.conservativeResize(nh_T, np_);
+  d->resizeConstraints(ng_T, nh_T, state_->get_ndx(), np_);
 
   dynamics_->calc(d->dynamics, x);
   d->xnext = x;
@@ -342,8 +336,7 @@ DiscretizedObserverModelTpl<Scalar>::cast() const {
                  Base::ntau_, constraints);
   ret.update_tau(tau_meas_.template cast<NewScalar>());
   if (params_ != nullptr) {
-    std::shared_ptr<ParameterManagerNew> params =
-        internal::getDynamicsParameters(dynamics);
+    std::shared_ptr<ParameterManagerNew> params = dynamics->get_params();
     if (params == nullptr) {
       params = std::make_shared<ParameterManagerNew>(
           params_->template cast<NewScalar>());

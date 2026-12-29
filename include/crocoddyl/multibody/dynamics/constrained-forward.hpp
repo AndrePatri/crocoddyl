@@ -71,12 +71,22 @@ class DynamicsModelConstrainedForwardTpl
       std::shared_ptr<ImplicitConstraintModelMultiple> implicit_constraints,
       const std::size_t np = 0,
       const DynamicsType dyn_type = DynamicsType::ContinuousControl);
-  virtual ~DynamicsModelConstrainedForwardTpl() = default;
+  ~DynamicsModelConstrainedForwardTpl() override = default;
 
   using Base::calc;
   using Base::calcDiff;
   using Base::calcDiff_xu;
   using Base::createData;
+
+  void allocateNoiseProjectionData(DynamicsDataAbstract& data) const override;
+
+  void calcNoiseProjection(DynamicsDataAbstract& data,
+                           const Eigen::Ref<const VectorXs>& x,
+                           const Eigen::Ref<const VectorXs>& w) const override;
+
+  void calcDiffNoiseProjection(
+      DynamicsDataAbstract& data, const Eigen::Ref<const VectorXs>& x,
+      const Eigen::Ref<const VectorXs>& w) const override;
 
   /** @brief Compute terminal multibody and constraint quantities */
   virtual void calc(const std::shared_ptr<DynamicsDataAbstract>& data,
@@ -146,7 +156,7 @@ class DynamicsModelConstrainedForwardTpl
       const;
 
   /** @brief Return the shared parameter manager, or null when unset */
-  const std::shared_ptr<ParameterManager>& get_params() const;
+  const std::shared_ptr<ParameterManager>& get_params() const override;
 
   /** @brief Return the Pinocchio model owned by the state */
   pinocchio::ModelTpl<Scalar>& get_pinocchio() const;
@@ -171,6 +181,8 @@ class DynamicsModelConstrainedForwardTpl
  private:
   template <typename OtherScalar>
   friend class DynamicsModelConstrainedForwardTpl;
+
+  void ensureKKTInverse(Data& data, const Eigen::Ref<const MatrixXs>& J) const;
 
   std::shared_ptr<ActuationModelAbstract> actuation_;
   std::shared_ptr<ImplicitConstraintModelMultiple> implicit_constraints_;
@@ -299,10 +311,11 @@ struct DynamicsDataConstrainedForwardTpl
         tmp_Jstatic(other.tmp_Jstatic),
         parameter_regressor(std::allocate_shared<ParameterRegressorData>(
             Eigen::aligned_allocator<ParameterRegressorData>(),
-            *other.parameter_regressor, &multibody)) {
+            *other.parameter_regressor, &multibody)),
+        Kinv_valid_(other.Kinv_valid_) {
     Base::shared = &multibody;
   }
-  virtual ~DynamicsDataConstrainedForwardTpl() = default;
+  ~DynamicsDataConstrainedForwardTpl() override = default;
 
   /** @brief Resize parameter-dependent storage after set_params() */
   template <template <typename Scalar> class Model>
@@ -336,6 +349,7 @@ struct DynamicsDataConstrainedForwardTpl
     this->Gp.resize(ng, np);
     this->tmp_ustatic.resize(nu);
     this->setZero();
+    Kinv_valid_ = false;
 
     if (external_params != nullptr) {
       params = external_params;
@@ -367,6 +381,10 @@ struct DynamicsDataConstrainedForwardTpl
   MatrixXs tmp_Jstatic;  //!< Quasi-static actuation/constraint map
   std::shared_ptr<ParameterRegressorData>
       parameter_regressor;  //!< Internal continuous parameter view
+
+ private:
+  friend class DynamicsModelConstrainedForwardTpl<Scalar>;
+  bool Kinv_valid_ = false;
 };
 
 }  // namespace crocoddyl

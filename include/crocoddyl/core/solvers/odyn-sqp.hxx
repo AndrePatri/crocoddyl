@@ -176,10 +176,7 @@ void SolverOdynSQPTpl<Scalar>::computeCandidate(const Scalar steplength) {
     m->get_state()->integrate(xs_[t + 1], steplength * dxs_[t + 1],
                               xs_try_[t + 1]);
   }
-#ifdef CROCODDYL_WITH_MULTITHREADING
-#pragma omp parallel for num_threads(problem_->get_nthreads())
-#endif
-  for (std::size_t t = 0; t < T; ++t) {
+  parallelFor(0, T, problem_->get_nthreads(), [&](const std::size_t t) {
     const std::shared_ptr<ActionModelAbstract>& m = models[t];
     const std::shared_ptr<ActionDataAbstract>& d = datas[t];
     if (m->get_nu() != 0) {
@@ -187,7 +184,7 @@ void SolverOdynSQPTpl<Scalar>::computeCandidate(const Scalar steplength) {
     }
     m->calc(d, xs_try_[t], us_try_[t]);
     m->get_state()->diff(xs_try_[t + 1], d->xnext, fs_try_[t + 1]);
-  }
+  });
   cost_try_ = Scalar(0.);
   for (std::size_t t = 0; t < T; ++t) {
     const std::shared_ptr<ActionDataAbstract>& d = datas[t];
@@ -445,7 +442,6 @@ SolverOdynSQPTpl<NewScalar> SolverOdynSQPTpl<Scalar>::cast() const {
   // Setting the abstract parameters
   ret.setCallbacks(vector_cast<NewScalar>(callbacks_));
   ret.set_th_acceptstep(scalar_cast<NewScalar>(th_acceptstep_));
-  ret.set_th_gaptol(scalar_cast<NewScalar>(th_gaptol_));
   ret.set_feasnorm(feasnorm_);
   ret.set_th_stop(
       std::sqrt(std::numeric_limits<NewScalar>::epsilon()) < NewScalar(th_stop_)
