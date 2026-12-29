@@ -272,8 +272,12 @@ class DynamicsModelAbstractTpl : public DynamicsModelBase {
    * @brief Computes the quasi-static commands
    *
    * The quasi-static commands are the ones produced for the reference posture
-   * as an equilibrium point, i.e.
+   * as an equilibrium point. For continuous dynamics, whose output is the
+   * acceleration, this is
    * \f$\mathbf{f}(\mathbf{q},\mathbf{v}=\mathbf{0},\mathbf{u})=\mathbf{0}\f$.
+   * For `DiscreteTime` dynamics, whose output is the next state, it is
+   * \f$\mathbf{f}(\mathbf{x},\mathbf{u})\ominus\mathbf{x}=\mathbf{0}\f$
+   * with \f$\mathbf{x}=(\mathbf{q},\mathbf{0})\f$.
    *
    * @param[in] data    Dynamics data
    * @param[out] u      Quasi-static commands

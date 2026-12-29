@@ -129,6 +129,47 @@ class DynamicsQuasiStaticProbeTpl : public DynamicsProbeTpl<_Scalar> {
   }
 };
 
+// Discrete map with the same equilibrium as the continuous probe:
+// v+ = u^3 + u + q, q+ = q + v+. A zero-velocity state is stationary iff
+// u^3 + u + q = 0, whereas driving the next state itself to zero has no
+// solution for q != 0.
+template <typename _Scalar>
+class DynamicsDiscreteQuasiStaticProbeTpl : public DynamicsProbeTpl<_Scalar> {
+ public:
+  EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+
+  typedef _Scalar Scalar;
+  typedef DynamicsProbeTpl<Scalar> Base;
+  typedef typename Base::DynamicsDataAbstract DynamicsDataAbstract;
+  typedef typename Base::StateAbstract StateAbstract;
+  typedef typename Base::VectorXs VectorXs;
+  using Base::calc;
+  using Base::calcDiff_xu;
+
+  explicit DynamicsDiscreteQuasiStaticProbeTpl(
+      std::shared_ptr<StateAbstract> state)
+      : Base(state, crocoddyl::DynamicsType::DiscreteTime, 0, 2) {}
+
+  void calc(const std::shared_ptr<DynamicsDataAbstract>& data,
+            const Eigen::Ref<const VectorXs>& x,
+            const Eigen::Ref<const VectorXs>& u) override {
+    const VectorXs v_next = u.array().cube().matrix() + u + x.head(2);
+    data->vdot.head(2) = x.head(2) + v_next;
+    data->vdot.tail(2) = v_next;
+  }
+
+  void calcDiff_xu(const std::shared_ptr<DynamicsDataAbstract>& data,
+                   const Eigen::Ref<const VectorXs>&,
+                   const Eigen::Ref<const VectorXs>& u) override {
+    data->Fu.setZero();
+    for (Eigen::Index i = 0; i < 2; ++i) {
+      const Scalar d = Scalar(1) + Scalar(3) * u[i] * u[i];
+      data->Fu(i, i) = d;
+      data->Fu(2 + i, i) = d;
+    }
+  }
+};
+
 template <typename Scalar>
 void test_model_contracts_running_terminal_and_bounds() {
   typedef DynamicsProbeTpl<Scalar> Model;
@@ -248,6 +289,28 @@ void test_nontrivial_quasi_static_newton_iteration() {
   BOOST_CHECK_GT(model.xu_calls, 1u);
   model.calc(data, x, u);
   BOOST_CHECK_SMALL(data->vdot.norm(), Scalar(10) * tol);
+}
+
+template <typename Scalar>
+void test_discrete_quasi_static_holds_the_state() {
+  typedef DynamicsDiscreteQuasiStaticProbeTpl<Scalar> Model;
+  typedef crocoddyl::StateVectorTpl<Scalar> State;
+  typedef typename Model::VectorXs VectorXs;
+
+  const std::shared_ptr<State> state = std::make_shared<State>(4);
+  Model model(state);
+  const std::shared_ptr<typename Model::DynamicsDataAbstract> data =
+      model.createData();
+  VectorXs x = VectorXs::Zero(4);
+  x.head(2) << Scalar(0.5), Scalar(-0.25);
+  VectorXs u = VectorXs::Zero(2);
+  const Scalar tol =
+      std::is_same<Scalar, float>::value ? Scalar(1e-6) : Scalar(1e-12);
+
+  model.quasiStatic(data, u, x, 100, tol);
+  BOOST_CHECK(!u.isZero());
+  model.calc(data, x, u);
+  BOOST_CHECK_SMALL((data->vdot - x).norm(), Scalar(10) * tol);
 }
 
 template <typename Scalar>
@@ -450,6 +513,10 @@ bool init_function() {
       BOOST_TEST_CASE(&test_nontrivial_quasi_static_newton_iteration<double>));
   ts->add(
       BOOST_TEST_CASE(&test_nontrivial_quasi_static_newton_iteration<float>));
+  ts->add(
+      BOOST_TEST_CASE(&test_discrete_quasi_static_holds_the_state<double>));
+  ts->add(
+      BOOST_TEST_CASE(&test_discrete_quasi_static_holds_the_state<float>));
   ts->add(
       BOOST_TEST_CASE(&test_data_layout_initialization_copy_and_zero<double>));
   ts->add(

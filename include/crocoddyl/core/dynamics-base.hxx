@@ -177,11 +177,21 @@ void DynamicsModelAbstractTpl<Scalar>::quasiStatic(
                 "The velocity input should be zero for quasi-static to work.");
 
   if (nu_ != 0) {
+    // Continuous dynamics store the acceleration in vdot, so equilibrium is
+    // vdot = 0. Discrete-time dynamics store the next state there, so
+    // equilibrium is xnext (-) x = 0.
+    const bool discrete = dyn_type_ == DynamicsType::DiscreteTime;
+    VectorXs dx = VectorXs::Zero(discrete ? state_->get_ndx() : 0);
     VectorXs du = VectorXs::Zero(nu_);
     for (std::size_t i = 0; i < maxiter; ++i) {
       calc(data, x, u);
       calcDiff_xu(data, x, u);
-      du.noalias() = -pseudoInverse(data->Fu) * data->vdot;
+      if (discrete) {
+        state_->diff(x, data->vdot, dx);
+        du.noalias() = -pseudoInverse(data->Fu) * dx;
+      } else {
+        du.noalias() = -pseudoInverse(data->Fu) * data->vdot;
+      }
       u += du;
       if (du.norm() <= tol) {
         break;
