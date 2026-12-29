@@ -23,7 +23,10 @@ inline bool& enableMultithreading() {
  * @brief Call `f(i)` for each `i` in `[begin, end)`, using `nthreads` threads
  *
  * The iterations are distributed among `nthreads` OpenMP threads when
- * multithreading is enabled. With a single thread, the loop runs serially
+ * multithreading is enabled. They are handed out one at a time, so a thread
+ * that finishes early takes the next index: iterations of uneven cost, or
+ * cores of different speed, then do not leave threads waiting on the slowest
+ * static chunk. With a single thread, the loop runs serially
  * without opening an OpenMP parallel region. Indeed, libgomp allocates a new
  * thread team every time it enters a parallel region with one thread (even
  * with a false `if` clause), and this allocation should be avoided in
@@ -39,7 +42,7 @@ inline void parallelFor(const std::size_t begin, const std::size_t end,
                         const std::size_t nthreads, const Function& f) {
 #ifdef CROCODDYL_WITH_MULTITHREADING
   if (nthreads > 1) {
-#pragma omp parallel for num_threads(nthreads)
+#pragma omp parallel for num_threads(nthreads) schedule(dynamic, 1)
     for (std::size_t i = begin; i < end; ++i) {
       f(i);
     }
